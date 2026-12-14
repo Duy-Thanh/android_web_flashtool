@@ -18,6 +18,7 @@ import { isCriticalPartition, stripSlot } from "./safety";
 import { renderChecks } from "./package-ui";
 import { isAvbPublicKey, sameBytes } from "./vbmeta";
 import { extractPartition, readPayload } from "./payload";
+import { detectPhone, MODE_TEXT, type UsbMode } from "./usbmode";
 
 export interface GuidedDeps {
   log(kind: "cmd" | "out" | "ok" | "err" | "info", text: string): void;
@@ -261,20 +262,10 @@ export function initGuided(deps: GuidedDeps) {
 
     // 3. Device
     step(2, "active");
-    const any = () => deps.adbConnected() || deps.fastbootConnected();
-    if (!any()) {
-      await action(
-        [
-          { label: "Connect ADB", onClick: () => deps.connectAdb(false) },
-          { label: "Connect fastboot", onClick: () => deps.connectFastboot(false) },
-        ],
-        "Plug in the phone. Running Android with USB debugging on, or in recovery: Connect ADB. In bootloader (fastboot) mode: Connect fastboot.",
-        async () => any() || (await deps.connectAdb(true)) || (await deps.connectFastboot(true)),
-      );
-    }
+    await findPhone();
     const device = await deps.deviceInfo();
     if (!device) throw new Stop("No device connected.");
-    step(2, "done", `${device.codename ?? "unknown device"} over ${device.via}`);
+    step(2, "done", `${device.codename ?? "unknown device"}: ${await describeState(device)}`);
 
     // 4. Checks — any block stops the run
     step(3, "active");
@@ -499,6 +490,61 @@ export function initGuided(deps: GuidedDeps) {
       await mustRun({ kind: "erase", partition: p, slot: "current", preconfirmed: true });
     }
     step(i, "done", "The phone will set itself up as new on the next boot");
+  }
+
+  /**
+   * Find the phone and connect to it in whatever mode it is in. Detects from the USB
+   * descriptors whether it is in fastboot, has ADB, or is running Android with USB
+   * debugging off, and tells the user exactly what to do in each case.
+   */
+  async function findPhone() {
+    const any = () => deps.adbConnected() || deps.fastbootConnected();
+    const connectAs = async (mode: UsbMode | undefined) =>
+      mode === "fastboot" ? deps.connectFastboot(true) : mode === "adb" ? deps.connectAdb(true) : false;
+
+    while (!any()) {
+      const found = await detectPhone(false);
+      if (found && (await connectAs(found.mode))) break;
+
+      const hint =
+        found?.mode === "android-no-debugging"
+          ? "The phone is running Android with USB debugging off. Either turn it on (Settings → About phone → tap Build number 7 times; then System → Developer options → USB debugging) and press Connect ADB, or switch the phone off, hold Power + Volume down to enter fastboot mode, and press Connect fastboot."
+          : found?.mode === "adb"
+            ? "The phone has USB debugging on. Unlock its screen and tap Allow on “Allow USB debugging?”, ticking “Always allow from this computer”."
+            : "Plug in the phone and press Find my phone. If it is switched off, hold Power + Volume down to start it in fastboot mode.";
+      let lastMode = found?.mode;
+      await action(
+        [
+          {
+            label: "Find my phone",
+            onClick: async () => {
+              const d = await detectPhone(true);
+              if (!d) return false;
+              lastMode = d.mode;
+              deps.log("info", `Phone found: ${MODE_TEXT[d.mode]}.`);
+              if (await connectAs(d.mode)) return true;
+              // Recognised but not connectable yet (debugging off): re-show the right instructions.
+              return d.mode === "android-no-debugging";
+            },
+          },
+          { label: "Connect ADB", onClick: () => deps.connectAdb(false) },
+          { label: "Connect fastboot", onClick: () => deps.connectFastboot(false) },
+        ],
+        hint,
+        async () => {
+          if (any()) return true;
+          const d = await detectPhone(false);
+          if (!d) return false;
+          if (d.mode !== lastMode && d.mode === "android-no-debugging") return true; // refresh instructions
+          return connectAs(d.mode);
+        },
+      );
+    }
+  }
+
+  async function describeState(d: DeviceInfo): Promise<string> {
+    if (d.via === "adb") return d.sideloadOnly ? "recovery, waiting for sideload" : "running Android, USB debugging on";
+    return (await deps.getvar("is-userspace")) === "yes" ? "fastbootd" : "bootloader (fastboot)";
   }
 
   async function missingPartitions(items: PlanItem[]): Promise<string[]> {
