@@ -223,8 +223,10 @@ export function initPackageUI(deps: PackageDeps) {
     const tbody = el("tbody");
     const rows: { img: PackageImage; check: HTMLInputElement; part: HTMLInputElement }[] = [];
     for (const img of info.images) {
-      // Critical images start unticked: the user has to opt in to each one.
-      const check = el("input", { type: "checkbox", checked: !img.critical });
+      // Critical images and user-data images start unticked: the user has to opt in to each one.
+      // Flashing userdata/metadata erases the user's data; by default nothing here does that.
+      const userData = /^(userdata|metadata|data)$/.test(img.partition.replace(/_(a|b)$/, ""));
+      const check = el("input", { type: "checkbox", checked: !img.critical && !userData });
       const part = el("input", { value: img.partition, spellcheck: false, title: img.entryName });
       const tr = el("tr", {}, el("td", {}, check), el("td", {}, part), el("td", {}, formatSize(img.size)));
       const mark = () => (tr.dataset.critical = String(isCriticalPartition(part.value.trim())));
@@ -239,7 +241,7 @@ export function initPackageUI(deps: PackageDeps) {
     flashBtn.onclick = () => flashSelected(rows, slot.value as SlotChoice);
     view.append(
       table,
-      el("p", { className: "hint" }, "Rows marked in amber are bootloader or firmware partitions and start unticked."),
+      el("p", { className: "hint" }, "Rows marked in amber are bootloader or firmware partitions and start unticked. User data (userdata, metadata) also starts unticked, so flashing keeps your data unless you tick it."),
       flashBtn,
     );
   }

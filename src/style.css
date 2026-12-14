@@ -220,3 +220,8 @@ input, select {
 }
 .drop-overlay p { color: #fff; font-size: 1.4rem; font-weight: 600; border: 2px dashed #fff; padding: 2rem 3rem; border-radius: 10px; }
 body.dropping .drop-overlay { display: grid; }
+
+.check { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.8rem; font-size: 0.9rem; cursor: pointer; }
+.check input { width: auto; margin: 0; }
+.check + .hint { margin-top: 0.25rem; }
+.guided[data-running="true"] .check, .guided[data-running="true"] .check + .hint { display: none; }
