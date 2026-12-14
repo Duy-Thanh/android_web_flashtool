@@ -64,7 +64,8 @@ input, select {
   border-bottom: 1px solid var(--rule);
   background: var(--panel);
 }
-.conn { display: flex; align-items: center; gap: 0.6rem; }
+.conn { display: flex; align-items: center; gap: 1.4rem; flex-wrap: wrap; }
+.conn-group { display: flex; align-items: center; gap: 0.5rem; }
 .state { font-size: 0.85rem; color: var(--muted); display: inline-flex; align-items: center; gap: 0.4rem; }
 .state::before {
   content: "";
@@ -159,3 +160,6 @@ input, select {
 @media (prefers-reduced-motion: reduce) {
   #progress-bar { transition: none; }
 }
+
+.facts-source { grid-column: 1 / -1; margin: 0 0 0.3rem; font-size: 0.8rem; color: var(--muted); }
+.panel .hint + form { margin-top: 0.7rem; }

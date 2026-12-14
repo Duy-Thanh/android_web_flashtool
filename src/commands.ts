@@ -14,7 +14,12 @@ export type Command =
   | { kind: "set_active"; slot: "a" | "b" }
   | { kind: "reboot"; target: string }
   | { kind: "wipe" }
-  | { kind: "raw"; command: string };
+  | { kind: "raw"; command: string }
+  | { kind: "adb-devices" }
+  | { kind: "adb-shell"; command: string }
+  | { kind: "adb-getprop"; key?: string }
+  | { kind: "adb-reboot"; target: string }
+  | { kind: "adb-sideload"; fileHint?: string };
 
 export class ParseError extends Error {}
 
@@ -23,6 +28,7 @@ const SLOTS = ["current", "other", "a", "b", "all"];
 export function parse(line: string): Command | null {
   let tokens = line.trim().split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return null;
+  if (tokens[0] === "adb") return parseAdb(tokens.slice(1), line);
   // Allow pasting commands that start with "fastboot".
   if (tokens[0] === "fastboot") tokens = tokens.slice(1);
   if (tokens.length === 0) return null;
@@ -88,6 +94,38 @@ export function parse(line: string): Command | null {
   }
 }
 
+const ADB_REBOOT_TARGETS = ["", "bootloader", "fastboot", "recovery", "sideload", "sideload-auto-reboot"];
+
+function parseAdb(tokens: string[], line: string): Command {
+  const [cmd, ...args] = tokens;
+  switch (cmd) {
+    case undefined:
+      throw new ParseError("Usage: adb <devices|shell|getprop|reboot|sideload>");
+    case "devices":
+      return { kind: "adb-devices" };
+    case "shell": {
+      // Keep the user's spacing and quoting: send everything after "shell" verbatim.
+      const m = line.match(/^\s*adb\s+shell\s+([\s\S]+)$/);
+      if (!m) throw new ParseError("Usage: adb shell <command> (interactive shells are not supported)");
+      return { kind: "adb-shell", command: m[1].trim() };
+    }
+    case "getprop":
+      return { kind: "adb-getprop", key: args[0] };
+    case "reboot": {
+      const target = args[0] ?? "";
+      if (!ADB_REBOOT_TARGETS.includes(target))
+        throw new ParseError(`adb reboot [${ADB_REBOOT_TARGETS.filter(Boolean).join("|")}]`);
+      return { kind: "adb-reboot", target };
+    }
+    case "reboot-bootloader":
+      return { kind: "adb-reboot", target: "bootloader" };
+    case "sideload":
+      return { kind: "adb-sideload", fileHint: args[0] };
+    default:
+      throw new ParseError(`Unsupported adb command "${cmd}". Supported: devices, shell, getprop, reboot, sideload.`);
+  }
+}
+
 function need(args: string[], n: number, usage: string) {
   if (args.length < n) throw new ParseError(`Usage: ${usage}`);
 }
@@ -110,5 +148,13 @@ export const HELP = `Commands use the same syntax as the fastboot CLI. Files are
   oem <anything>                    vendor command, sent as-is
   raw <protocol command>            send a raw protocol string, e.g. raw getvar:product
   clear                             clear the console
+
+ADB (connect with "Connect ADB" first; the phone asks to allow USB debugging):
+
+  adb devices                       show the connected device
+  adb shell <command>               run a command (non-interactive)
+  adb getprop [name]                read one or all system properties
+  adb reboot [bootloader|fastboot|recovery|sideload]
+  adb sideload                      send an OTA zip to recovery ("Apply update from ADB")
 
 A leading "fastboot" is ignored, so commands copied from a guide work as-is.`;

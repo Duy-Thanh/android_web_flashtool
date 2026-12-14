@@ -10,9 +10,16 @@
     <header class="bar">
       <h1>Android Web Flash Tool</h1>
       <div class="conn">
-        <span id="conn-state" class="state" data-state="off">No device</span>
-        <button id="btn-connect" class="primary">Connect device</button>
-        <button id="btn-disconnect" hidden>Disconnect</button>
+        <div class="conn-group">
+          <span id="conn-state" class="state" data-state="off">Fastboot: not connected</span>
+          <button id="btn-connect" class="primary">Connect fastboot</button>
+          <button id="btn-disconnect" hidden>Disconnect</button>
+        </div>
+        <div class="conn-group">
+          <span id="adb-state" class="state" data-state="off">ADB: not connected</span>
+          <button id="btn-adb-connect">Connect ADB</button>
+          <button id="btn-adb-disconnect" hidden>Disconnect</button>
+        </div>
       </div>
     </header>
 
@@ -25,8 +32,8 @@
         <section class="panel" aria-labelledby="h-device">
           <h2 id="h-device">Device</h2>
           <p id="device-empty" class="hint">
-            Put the phone in fastboot mode (power off, then hold Power + Volume down), plug it in, and press
-            Connect device.
+            For fastboot, put the phone in bootloader mode (usually power off, then hold Power + Volume down)
+            and press Connect fastboot. For ADB (Android with USB debugging on, or recovery), press Connect ADB.
           </p>
           <dl id="device-facts" class="facts" hidden></dl>
           <button id="btn-getvar-all" class="ghost" disabled>Show all variables</button>
@@ -55,8 +62,19 @@
           <div id="progress" class="progress" hidden><div id="progress-bar"></div><span id="progress-text"></span></div>
         </section>
 
+        <section class="panel" aria-labelledby="h-sideload">
+          <h2 id="h-sideload">Sideload a package</h2>
+          <p class="hint">In recovery, choose Apply update → Apply from ADB, press Connect ADB, then send the zip.</p>
+          <form id="sideload-form" class="flash-form">
+            <label class="file">OTA / update zip
+              <input id="s-file" type="file" accept=".zip,application/zip" required />
+            </label>
+            <button id="btn-sideload" class="primary" type="submit" disabled>Sideload</button>
+          </form>
+        </section>
+
         <section class="panel" aria-labelledby="h-reboot">
-          <h2 id="h-reboot">Reboot and slots</h2>
+          <h2 id="h-reboot">Reboot and slots (fastboot)</h2>
           <div class="btn-grid">
             <button data-cmd="reboot" disabled>Reboot to system</button>
             <button data-cmd="reboot bootloader" disabled>Reboot to bootloader</button>
@@ -71,11 +89,11 @@
       <section class="console" aria-labelledby="h-console">
         <div class="console-head">
           <h2 id="h-console">Console</h2>
-          <span class="hint">Every button on the left runs its fastboot command here. You can also type your own.</span>
+          <span class="hint">Every button on the left runs its command here. You can also type your own.</span>
         </div>
         <div id="log" class="log" role="log" aria-live="polite"></div>
         <form id="console-form" class="prompt">
-          <label for="console-input" class="sigil">fastboot</label>
+          <label for="console-input" class="sigil">$</label>
           <input id="console-input" autocomplete="off" spellcheck="false" placeholder="type help" />
         </form>
       </section>
