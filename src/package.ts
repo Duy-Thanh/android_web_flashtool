@@ -48,6 +48,8 @@ export interface PackageInfo {
   vbmeta: VbmetaInfo[];
   /** avb_pkmd.bin shipped inside the package, if any. */
   avbKey: Uint8Array | null;
+  /** Offset of payload.bin's data inside the zip (stored OTAs only). */
+  payloadStart: number | null;
 }
 
 // Files worth showing to the user as-is: they describe how the package is meant to be flashed.
@@ -80,6 +82,7 @@ export async function openPackage(file: Blob, name: string): Promise<PackageInfo
     requirements: [],
     vbmeta: [],
     avbKey: null,
+    payloadStart: null,
   };
 
   for (const e of entries) {
@@ -107,7 +110,8 @@ export async function openPackage(file: Blob, name: string): Promise<PackageInfo
   // Rollback indexes. Best effort: a package we cannot read them from is still usable.
   try {
     if (payload && payload.compressionMethod === 0) {
-      info.vbmeta = await readOtaVbmeta(file, await entryDataOffset(file, payload.offset));
+      info.payloadStart = await entryDataOffset(file, payload.offset);
+      info.vbmeta = await readOtaVbmeta(file, info.payloadStart);
     } else {
       for (const img of info.images) {
         if (!/^vbmeta(_\w+)?$/.test(img.partition)) continue;
