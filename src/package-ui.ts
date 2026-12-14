@@ -6,6 +6,7 @@ import type { Command } from "./commands";
 import type { SlotChoice } from "./fastboot";
 import type { RiskAssessment } from "./safety";
 import { isCriticalPartition } from "./safety";
+import { evaluate, packageFacts, worst, type Check, type DeviceInfo } from "./checks";
 import {
   extractEntry,
   findExpectedHash,
@@ -23,6 +24,20 @@ export interface PackageDeps {
   confirmRisk(a: RiskAssessment, cliLine: string, title?: string): Promise<boolean>;
   /** `getvar product` when fastboot is connected, else null. */
   fastbootProduct(): Promise<string | null>;
+  deviceInfo(): Promise<DeviceInfo | null>;
+}
+
+export function renderChecks(container: HTMLElement, checks: Check[]) {
+  container.replaceChildren();
+  const ul = document.createElement("ul");
+  ul.className = "checks";
+  for (const c of checks) {
+    const li = document.createElement("li");
+    li.dataset.level = c.level;
+    li.textContent = c.text;
+    ul.append(li);
+  }
+  container.append(ul);
 }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -43,6 +58,31 @@ export function initPackageUI(deps: PackageDeps) {
   let current: { file: File; info: PackageInfo } | null = null;
   // Stack of opened packages, so a nested zip can go back to its parent.
   const stack: { file: File; info: PackageInfo }[] = [];
+  let checksBox: HTMLElement | null = null;
+
+  /** Manual mode: show the checks; a blocking result needs an explicit, typed override. */
+  async function preflight(opts: { includesFirmware: boolean; needsFastbootUnlock: boolean }, cliLine: string): Promise<boolean> {
+    const device = await deps.deviceInfo();
+    if (!device) {
+      deps.log("err", "No device connected, so the package cannot be checked against it.");
+      return false;
+    }
+    const checks = evaluate(device, packageFacts(current!.info), opts);
+    if (checksBox) renderChecks(checksBox, checks);
+    for (const c of checks) deps.log(c.level === "block" ? "err" : c.level === "warn" ? "info" : "ok", `check: ${c.text}`);
+    if (worst(checks) !== "block") return true;
+    return deps.confirmRisk(
+      {
+        risk: "critical",
+        reason:
+          "The checks above found a reason this could brick or break the device: " +
+          checks.filter((c) => c.level === "block").map((c) => c.text).join(" "),
+        confirmText: "override",
+      },
+      cliLine,
+      "Safety check failed",
+    );
+  }
 
   fileInput.addEventListener("change", async () => {
     const f = fileInput.files?.[0];
@@ -116,6 +156,21 @@ export function initPackageUI(deps: PackageDeps) {
       );
     }
 
+    if (info.kind !== "other") {
+      const checkBtn = el("button", { type: "button", className: "ghost", textContent: "Check against connected device" });
+      checksBox = el("div", { className: "checks-box" });
+      checkBtn.onclick = async () => {
+        const device = await deps.deviceInfo();
+        if (!device) return deps.log("err", "Connect the device (fastboot or ADB) first.");
+        const hasFirmware = info.kind === "ota" || info.images.some((i) => i.critical);
+        renderChecks(checksBox!, evaluate(device, packageFacts(info), {
+          includesFirmware: hasFirmware,
+          needsFastbootUnlock: info.kind === "images",
+        }));
+      };
+      view.append(checkBtn, checksBox);
+    }
+
     if (info.kind === "ota") renderOta(info, file);
     if (info.images.length) renderImages(info);
     if (info.nestedZips.length) renderNested(info);
@@ -138,7 +193,12 @@ export function initPackageUI(deps: PackageDeps) {
       if (v) dl.append(el("dt", {}, label), el("dd", {}, v));
     }
     const btn = el("button", { type: "button", className: "primary", textContent: "Sideload this package" });
-    btn.onclick = () => deps.execute({ kind: "adb-sideload", fileHint: file.name }, file);
+    btn.onclick = async () => {
+      if (!(await preflight({ includesFirmware: true, needsFastbootUnlock: false }, `adb sideload ${file.name}`))) {
+        return deps.log("info", "Cancelled: sideload");
+      }
+      await deps.execute({ kind: "adb-sideload", fileHint: file.name }, file);
+    };
     view.append(dl, btn);
   }
 
@@ -201,21 +261,10 @@ export function initPackageUI(deps: PackageDeps) {
       .filter((p) => p.partition);
     if (!plan.length) return deps.log("err", "Nothing selected.");
 
-    const product = await deps.fastbootProduct();
-    if (product === null) return deps.log("err", "No fastboot device. Press Connect fastboot first.");
-
-    const boards = current!.info.requiredBoards;
-    if (boards.length && !boards.includes(product)) {
-      const ok = await deps.confirmRisk(
-        {
-          risk: "critical",
-          reason: `This package says it is for ${boards.join(", ")}, but the connected device reports "${product}". Images for another device can brick it.`,
-          confirmText: product,
-        },
-        `android-info.txt: require board=${boards.join("|")}`,
-        "Package is for a different device",
-      );
-      if (!ok) return deps.log("info", "Cancelled: device mismatch");
+    if ((await deps.fastbootProduct()) === null) return deps.log("err", "No fastboot device. Press Connect fastboot first.");
+    const includesFirmware = plan.some((p) => isCriticalPartition(p.partition));
+    if (!(await preflight({ includesFirmware, needsFastbootUnlock: true }, "fastboot flash (selected images)"))) {
+      return deps.log("info", "Cancelled: safety check");
     }
 
     const slotArg = slot === "current" ? "" : `--slot=${slot} `;

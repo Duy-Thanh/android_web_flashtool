@@ -23,6 +23,11 @@ export class AdbClient {
     return this.usbDevice?.name ?? "";
   }
 
+  /** Codename from the adb banner; available even in recovery sideload mode. */
+  get bannerDevice(): string | null {
+    return this.adb?.banner.device ?? null;
+  }
+
   get bannerText(): string {
     const b = this.adb?.banner;
     if (!b) return "";
