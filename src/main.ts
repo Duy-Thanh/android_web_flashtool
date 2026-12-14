@@ -299,7 +299,9 @@ async function run(cmd: Command, line: string, file: File | null): Promise<boole
     case "erase": {
       const targets = await fb.resolvePartitions(cmd.partition, cmd.slot);
       for (const t of targets) {
-        if (!(await confirmRisk(assessErase(t), line))) return cancelled(`Cancelled: erase ${t}`);
+        const risk = assessErase(t);
+        if (cmd.preconfirmed && risk.risk !== "critical") continue;
+        if (!(await confirmRisk(risk, line))) return cancelled(`Cancelled: erase ${t}`);
       }
       log("cmd", line);
       for (const t of targets) {

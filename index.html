@@ -32,12 +32,13 @@
         <section id="guided" class="panel guided" aria-labelledby="h-guided" data-running="false">
           <h2 id="h-guided">Install a package</h2>
           <p class="hint">
-            Drop the zip here (or anywhere on the page). Add its .sha256 file too and it will be checked.
-            Steps that could brick the phone are refused, not asked about.
+            Drop the zip here (or anywhere on the page). Optional: its .sha256 file, to verify it, and an
+            avb_pkmd.bin, to set a custom verified-boot key. Steps that could brick the phone are refused,
+            not asked about.
           </p>
           <label class="drop">
             <span>Drop files or choose them</span>
-            <input id="g-files" type="file" multiple accept=".zip,.sha256,.txt" />
+            <input id="g-files" type="file" multiple accept=".zip,.sha256,.txt,.bin" />
           </label>
           <ol id="guided-steps" class="steps"></ol>
           <div id="guided-checks"></div>

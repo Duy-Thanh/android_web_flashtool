@@ -24,7 +24,7 @@ If an `adb` server is running on the same computer it holds the device; run `adb
 
 ## Guided install
 
-Drop a package (and, ideally, its `.sha256` file) on the page. The tool reads it, verifies the checksum, finds the phone, runs the safety checks, shows the plan once, then reboots and flashes or sideloads as needed. It is deliberately narrower than the manual panels:
+Drop a package (and, ideally, its `.sha256` file) on the page. An optional `avb_pkmd.bin` (or one shipped inside the package) is written to `avb_custom_key` first, but only after it is confirmed to be the key the package's `vbmeta` is signed with, and only on devices that have that partition. The tool reads it, verifies the checksum, finds the phone, runs the safety checks, shows the plan once, then reboots and flashes or sideloads as needed. It is deliberately narrower than the manual panels:
 
 - bootloader and firmware partitions are never flashed over fastboot (an OTA installs them through recovery, only after the anti-rollback check passes)
 - it never wipes, erases, locks or unlocks

@@ -9,7 +9,7 @@ export type Command =
   | { kind: "clear" }
   | { kind: "getvar"; name: string }
   | { kind: "flash"; partition: string; slot: SlotChoice; fileHint?: string; preconfirmed?: boolean }
-  | { kind: "erase"; partition: string; slot: SlotChoice }
+  | { kind: "erase"; partition: string; slot: SlotChoice; preconfirmed?: boolean }
   | { kind: "boot"; fileHint?: string }
   | { kind: "set_active"; slot: "a" | "b" }
   | { kind: "reboot"; target: string }
