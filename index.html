@@ -62,6 +62,21 @@
           <div id="progress" class="progress" hidden><div id="progress-bar"></div><span id="progress-text"></span></div>
         </section>
 
+        <section class="panel" aria-labelledby="h-package">
+          <h2 id="h-package">Open a package</h2>
+          <p class="hint">A zip with .img files for fastboot, a factory image, or an OTA for sideload. Nothing is flashed until you choose.</p>
+          <form id="package-form" class="flash-form" onsubmit="return false">
+            <label class="file">Package zip
+              <input id="p-file" type="file" accept=".zip,application/zip" />
+            </label>
+            <label class="file">Expected SHA-256 (optional)
+              <input id="p-hash" autocomplete="off" spellcheck="false" placeholder="hash, or a line from a .sha256 file" />
+            </label>
+            <button id="btn-p-verify" type="button" disabled>Verify checksum</button>
+          </form>
+          <div id="pkg-view" class="pkg-view" hidden></div>
+        </section>
+
         <section class="panel" aria-labelledby="h-sideload">
           <h2 id="h-sideload">Sideload a package</h2>
           <p class="hint">In recovery, choose Apply update → Apply from ADB, press Connect ADB, then send the zip.</p>
