@@ -22,6 +22,22 @@ On Windows you need the Google USB driver (or your vendor's) for fastboot and ad
 
 If an `adb` server is running on the same computer it holds the device; run `adb kill-server` before pressing **Connect ADB**.
 
+## Guided install
+
+Drop a package (and, ideally, its `.sha256` file) on the page. The tool reads it, verifies the checksum, finds the phone, runs the safety checks, shows the plan once, then reboots and flashes or sideloads as needed. It is deliberately narrower than the manual panels:
+
+- bootloader and firmware partitions are never flashed over fastboot (an OTA installs them through recovery, only after the anti-rollback check passes)
+- it never wipes, erases, locks or unlocks
+- a package that does not state which device it is for is refused
+- every target partition must exist before anything is written
+- any failed check stops the run; there is no override (use the manual panels if you really mean it)
+- it stops at the first error and does not reboot afterwards
+
+## Fewer prompts
+
+- Devices this site was already allowed to use are connected without the browser's chooser, including after reboots.
+- The ADB key is kept in the browser's storage (marked persistent). When the phone asks **Allow USB debugging?**, tick **Always allow from this computer**. Android still forgets the authorization after 7 days without use unless **Developer options → Disable adb authorization timeout** is on. Opening the tool from a different address (for example `localhost` during development) uses a different key.
+
 ## Develop
 
 ```
@@ -38,3 +54,4 @@ Pushing to `main` deploys `dist/` to GitHub Pages (Settings → Pages → Source
 2. ✅ ADB over WebUSB: shell, device properties, reboot, `adb sideload` for recovery.
 3. ✅ Packages: open a zip (fastboot images, Google factory images, OTAs), verify its SHA-256, flash a chosen set in order or sideload an OTA.
 4. ✅ Safety checks against the connected device: device match, known anti-rollback bumps (Pixel table, Xiaomi `anti`), bootloader lock state, battery level, security patch direction. In manual mode a failed check needs a typed override.
+5. ✅ Guided install (drag and drop) with hard safety stops; automatic reconnection to already-allowed devices.
