@@ -7,6 +7,7 @@ import { Fastboot, describeError, type SlotChoice } from "./fastboot";
 import { AdbClient } from "./adb";
 import { parse, ParseError, HELP, type Command } from "./commands";
 import { assessErase, assessFlash, assessRaw, type RiskAssessment } from "./safety";
+import { initPackageUI } from "./package-ui";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -239,33 +240,34 @@ function setAdbConnected(on: boolean) {
 const needsFile = (c: Command) => c.kind === "flash" || c.kind === "boot" || c.kind === "adb-sideload";
 const isAdb = (c: Command) => c.kind.startsWith("adb-");
 
-async function execute(cmd: Command, file?: File | null) {
-  if (cmd.kind === "help") return log("info", HELP);
-  if (cmd.kind === "clear") return logEl.replaceChildren();
+async function execute(cmd: Command, file?: File | null): Promise<boolean> {
+  if (cmd.kind === "help") return done(log("info", HELP));
+  if (cmd.kind === "clear") return done(logEl.replaceChildren());
 
   const line = cli(cmd, file?.name);
   if (isAdb(cmd) ? !adb.connected : !fb.connected) {
     log("cmd", line);
-    return log(
-      "err",
-      isAdb(cmd) ? "No ADB device. Press Connect ADB first." : "No fastboot device. Press Connect fastboot first.",
-    );
+    return fail(isAdb(cmd) ? "No ADB device. Press Connect ADB first." : "No fastboot device. Press Connect fastboot first.");
   }
-  if (needsFile(cmd) && !file) return log("err", "No file chosen.");
-  if (busy) return log("err", "Another command is still running.");
+  if (needsFile(cmd) && !file) return fail("No file chosen.");
+  if (busy) return fail("Another command is still running.");
 
   busy = true;
   try {
-    await run(cmd, line, file ?? null);
+    return await run(cmd, line, file ?? null);
   } catch (e) {
-    log("err", describeError(e));
+    return fail(describeError(e));
   } finally {
     busy = false;
     progress(null);
   }
 }
 
-async function run(cmd: Command, line: string, file: File | null) {
+const done = (_?: unknown) => true;
+const fail = (msg: string) => (log("err", msg), false);
+const cancelled = (msg: string) => (log("info", msg), false);
+
+async function run(cmd: Command, line: string, file: File | null): Promise<boolean> {
   switch (cmd.kind) {
     case "getvar": {
       log("cmd", line);
@@ -274,38 +276,38 @@ async function run(cmd: Command, line: string, file: File | null) {
       } else {
         log("out", `${cmd.name}: ${(await fb.getvar(cmd.name)) ?? "(not set)"}`);
       }
-      return;
+      return true;
     }
     case "flash": {
       const targets = await fb.resolvePartitions(cmd.partition, cmd.slot);
       for (const t of targets) {
-        if (!(await confirmRisk(assessFlash(t), line))) return log("info", `Cancelled: flash ${t}`);
+        if (!(await confirmRisk(assessFlash(t), line))) return cancelled(`Cancelled: flash ${t}`);
       }
       log("cmd", line);
       for (const t of targets) {
         await fb.flash(t, file!, (p) => progress(`Flashing ${t}`, p));
         log("ok", `Flashed ${t} (${file!.size.toLocaleString()} bytes)`);
       }
-      return;
+      return true;
     }
     case "erase": {
       const targets = await fb.resolvePartitions(cmd.partition, cmd.slot);
       for (const t of targets) {
-        if (!(await confirmRisk(assessErase(t), line))) return log("info", `Cancelled: erase ${t}`);
+        if (!(await confirmRisk(assessErase(t), line))) return cancelled(`Cancelled: erase ${t}`);
       }
       log("cmd", line);
       for (const t of targets) {
         await fb.erase(t);
         log("ok", `Erased ${t}`);
       }
-      return;
+      return true;
     }
     case "wipe": {
       const ok = await confirmRisk(
         { risk: "data-loss", reason: "Erases userdata and metadata: all apps, settings and files on the phone." },
         line,
       );
-      if (!ok) return log("info", "Cancelled: -w");
+      if (!ok) return cancelled("Cancelled: -w");
       log("cmd", line);
       for (const p of ["userdata", "metadata"]) {
         try {
@@ -315,21 +317,21 @@ async function run(cmd: Command, line: string, file: File | null) {
           log("err", `erase ${p}: ${describeError(e)}`);
         }
       }
-      return;
+      return true;
     }
     case "boot": {
       log("cmd", line);
       await fb.boot(file!, (p) => progress("Uploading", p));
       log("ok", "Booting image");
       setFastbootConnected(false);
-      return;
+      return true;
     }
     case "set_active": {
       log("cmd", line);
       await fb.setActive(cmd.slot);
       log("ok", `Active slot is now ${cmd.slot}`);
       await refreshFastbootFacts();
-      return;
+      return true;
     }
     case "reboot": {
       log("cmd", line);
@@ -343,34 +345,34 @@ async function run(cmd: Command, line: string, file: File | null) {
         log("ok", "Rebooting");
         setFastbootConnected(false);
       }
-      return;
+      return true;
     }
     case "raw": {
-      if (!(await confirmRisk(assessRaw(cmd.command), line))) return log("info", `Cancelled: ${line}`);
+      if (!(await confirmRisk(assessRaw(cmd.command), line))) return cancelled(`Cancelled: ${line}`);
       log("cmd", line);
       log("out", (await fb.raw(cmd.command)).trim() || "OKAY");
-      return;
+      return true;
     }
     case "adb-devices": {
       log("cmd", line);
       log("out", `${adb.name}\t${adb.bannerText}`);
-      return;
+      return true;
     }
     case "adb-shell": {
       log("cmd", line);
       log("out", (await adb.shell(cmd.command)).replace(/\n$/, "") || "(no output)");
-      return;
+      return true;
     }
     case "adb-getprop": {
       log("cmd", line);
       log("out", cmd.key ? (await adb.getprop(cmd.key)) || "(empty)" : await adb.shell("getprop"));
-      return;
+      return true;
     }
     case "adb-reboot": {
       log("cmd", line);
       await adb.reboot(cmd.target);
       log("ok", "Rebooting");
-      return;
+      return true;
     }
     case "adb-sideload": {
       const ok = await confirmRisk(
@@ -383,14 +385,15 @@ async function run(cmd: Command, line: string, file: File | null) {
         line,
         "Install this package?",
       );
-      if (!ok) return log("info", "Cancelled: sideload");
+      if (!ok) return cancelled("Cancelled: sideload");
       log("cmd", line);
       log("info", `Serving ${file!.name} (${file!.size.toLocaleString()} bytes). Watch the phone for install progress.`);
       await adb.sideload(file!, (p) => progress("Sideloading", p));
       log("ok", "Sideload finished. Check the result on the phone's screen.");
-      return;
+      return true;
     }
   }
+  return true;
 }
 
 // ---------- wiring ----------
@@ -504,6 +507,14 @@ input.addEventListener("keydown", (ev) => {
     input.value = history[histPos] ?? "";
     ev.preventDefault();
   }
+});
+
+initPackageUI({
+  execute,
+  log,
+  progress,
+  confirmRisk,
+  fastbootProduct: async () => (fb.connected ? ((await fb.getvar("product")) ?? "") : null),
 });
 
 log("info", "Type help to see the commands. Nothing is sent to a device until you connect it.");

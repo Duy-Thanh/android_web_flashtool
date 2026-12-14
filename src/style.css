@@ -163,3 +163,22 @@ input, select {
 
 .facts-source { grid-column: 1 / -1; margin: 0 0 0.3rem; font-size: 0.8rem; color: var(--muted); }
 .panel .hint + form { margin-top: 0.7rem; }
+
+/* ---- packages ---- */
+.pkg-view { margin-top: 0.9rem; display: grid; gap: 0.6rem; }
+.pkg-kind { margin: 0; font-weight: 600; font-size: 0.9rem; }
+.pkg-view label.inline { display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; color: var(--muted); }
+.pkg-view label.inline select { width: auto; }
+.pkg-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.pkg-table th { text-align: left; font-weight: 400; color: var(--muted); padding: 0 0.3rem 0.3rem; }
+.pkg-table td { padding: 0.2rem 0.3rem; border-top: 1px solid var(--rule); vertical-align: middle; }
+.pkg-table td:first-child { width: 1.6rem; }
+.pkg-table td:last-child { white-space: nowrap; font-family: var(--mono); font-size: 0.78rem; color: var(--muted); }
+.pkg-table input:not([type="checkbox"]) { padding: 0.2rem 0.35rem; font: 0.82rem var(--mono); }
+.pkg-table tr[data-critical="true"] td { background: #f6ecd6; }
+.pkg-table tr[data-critical="true"] input:not([type="checkbox"]) { color: var(--caution); }
+.pkg-nested { margin: 0; padding-left: 1.1rem; font-size: 0.85rem; }
+.pkg-nested button { padding: 0.15rem 0.55rem; font-size: 0.8rem; }
+.pkg-text summary { cursor: pointer; font: 0.82rem var(--mono); color: var(--muted); }
+.pkg-text pre { max-height: 14rem; overflow: auto; background: var(--bench); padding: 0.6rem; border-radius: 4px; font: 0.75rem/1.45 var(--mono); white-space: pre-wrap; }
+.confirm .cmd { white-space: pre-wrap; }
