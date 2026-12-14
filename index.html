@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Android Web Flash Tool</title>
+    <meta name="description" content="Flash Android devices from the browser over WebUSB, with a fastboot console for manual control." />
+  </head>
+  <body>
+    <header class="bar">
+      <h1>Android Web Flash Tool</h1>
+      <div class="conn">
+        <span id="conn-state" class="state" data-state="off">No device</span>
+        <button id="btn-connect" class="primary">Connect device</button>
+        <button id="btn-disconnect" hidden>Disconnect</button>
+      </div>
+    </header>
+
+    <p id="unsupported" class="notice fault" hidden>
+      This browser has no WebUSB. Use Chrome, Edge or another Chromium-based browser on desktop or Android.
+    </p>
+
+    <main class="layout">
+      <section class="side" aria-label="Device and actions">
+        <section class="panel" aria-labelledby="h-device">
+          <h2 id="h-device">Device</h2>
+          <p id="device-empty" class="hint">
+            Put the phone in fastboot mode (power off, then hold Power + Volume down), plug it in, and press
+            Connect device.
+          </p>
+          <dl id="device-facts" class="facts" hidden></dl>
+          <button id="btn-getvar-all" class="ghost" disabled>Show all variables</button>
+        </section>
+
+        <section class="panel" aria-labelledby="h-flash">
+          <h2 id="h-flash">Flash an image</h2>
+          <form id="flash-form" class="flash-form">
+            <label>Partition
+              <input id="f-partition" name="partition" required autocomplete="off" spellcheck="false" placeholder="boot" />
+            </label>
+            <label>Slot
+              <select id="f-slot" name="slot">
+                <option value="current">Current slot</option>
+                <option value="other">Other slot</option>
+                <option value="a">Slot a</option>
+                <option value="b">Slot b</option>
+                <option value="all">Both slots</option>
+              </select>
+            </label>
+            <label class="file">Image file
+              <input id="f-file" name="file" type="file" required />
+            </label>
+            <button id="btn-flash" class="primary" type="submit" disabled>Flash</button>
+          </form>
+          <div id="progress" class="progress" hidden><div id="progress-bar"></div><span id="progress-text"></span></div>
+        </section>
+
+        <section class="panel" aria-labelledby="h-reboot">
+          <h2 id="h-reboot">Reboot and slots</h2>
+          <div class="btn-grid">
+            <button data-cmd="reboot" disabled>Reboot to system</button>
+            <button data-cmd="reboot bootloader" disabled>Reboot to bootloader</button>
+            <button data-cmd="reboot fastboot" disabled>Reboot to fastbootd</button>
+            <button data-cmd="reboot recovery" disabled>Reboot to recovery</button>
+            <button data-cmd="set_active a" disabled>Make slot a active</button>
+            <button data-cmd="set_active b" disabled>Make slot b active</button>
+          </div>
+        </section>
+      </section>
+
+      <section class="console" aria-labelledby="h-console">
+        <div class="console-head">
+          <h2 id="h-console">Console</h2>
+          <span class="hint">Every button on the left runs its fastboot command here. You can also type your own.</span>
+        </div>
+        <div id="log" class="log" role="log" aria-live="polite"></div>
+        <form id="console-form" class="prompt">
+          <label for="console-input" class="sigil">fastboot</label>
+          <input id="console-input" autocomplete="off" spellcheck="false" placeholder="type help" />
+        </form>
+      </section>
+    </main>
+
+    <dialog id="confirm" class="confirm">
+      <form method="dialog">
+        <h2 id="confirm-title"></h2>
+        <p id="confirm-reason"></p>
+        <p id="confirm-cmd" class="cmd"></p>
+        <label id="confirm-type-wrap" hidden>
+          Type <strong id="confirm-expected"></strong> to continue
+          <input id="confirm-input" autocomplete="off" spellcheck="false" />
+        </label>
+        <div class="confirm-actions">
+          <button value="cancel" formnovalidate>Cancel</button>
+          <button id="confirm-ok" value="ok" class="danger">Continue</button>
+        </div>
+      </form>
+    </dialog>
+
+    <input id="hidden-file" type="file" hidden />
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
