@@ -34,10 +34,20 @@ export class AdbClient {
     return [b.product, b.model, b.device].filter(Boolean).join(" / ");
   }
 
-  async connect(onDisconnect: () => void): Promise<void> {
+  /**
+   * Connect to an ADB device. Devices this site was already allowed to use are picked
+   * without showing the browser's chooser. With `pairedOnly`, never show the chooser
+   * (usable without a click) and return false when no such device is plugged in.
+   */
+  async connect(onDisconnect: () => void, pairedOnly = false): Promise<boolean> {
     const manager = AdbDaemonWebUsbDeviceManager.BROWSER;
     if (!manager) throw new Error("This browser has no WebUSB.");
-    const device = await manager.requestDevice();
+    const paired = await manager.getDevices();
+    let device: AdbDaemonWebUsbDevice | undefined = paired.length === 1 ? paired[0] : undefined;
+    if (!device) {
+      if (pairedOnly) return false;
+      device = await manager.requestDevice();
+    }
     if (!device) throw new Error("No device selected.");
 
     let connection;
@@ -65,6 +75,7 @@ export class AdbClient {
       this.usbDevice = null;
       onDisconnect();
     });
+    return true;
   }
 
   async disconnect(): Promise<void> {
