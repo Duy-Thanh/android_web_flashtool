@@ -8,6 +8,7 @@ import { AdbClient } from "./adb";
 import { parse, ParseError, HELP, type Command } from "./commands";
 import { assessErase, assessFlash, assessRaw, type RiskAssessment } from "./safety";
 import { initPackageUI } from "./package-ui";
+import { initGuided } from "./guided";
 import { buildDate } from "./devices";
 import type { DeviceInfo } from "./checks";
 
@@ -283,7 +284,10 @@ async function run(cmd: Command, line: string, file: File | null): Promise<boole
     case "flash": {
       const targets = await fb.resolvePartitions(cmd.partition, cmd.slot);
       for (const t of targets) {
-        if (!(await confirmRisk(assessFlash(t), line))) return cancelled(`Cancelled: flash ${t}`);
+        const risk = assessFlash(t);
+        // A guided plan confirmed up front skips per-image data-loss prompts, never critical ones.
+        if (cmd.preconfirmed && risk.risk !== "critical") continue;
+        if (!(await confirmRisk(risk, line))) return cancelled(`Cancelled: flash ${t}`);
       }
       log("cmd", line);
       for (const t of targets) {
@@ -340,9 +344,14 @@ async function run(cmd: Command, line: string, file: File | null): Promise<boole
       await fb.reboot(cmd.target);
       if (cmd.target === "bootloader" || cmd.target === "fastboot") {
         log("info", "Waiting for the device to come back…");
-        await fb.waitForReconnect(() => log("info", "Unplug and replug the device, then press Connect fastboot."));
-        log("ok", "Reconnected");
-        await refreshFastbootFacts();
+        const back = await fb.waitForReconnect(() => log("info", "Unplug and replug the device, then press Connect fastboot."));
+        if (back) {
+          log("ok", "Reconnected");
+          await refreshFastbootFacts();
+        } else {
+          log("info", "The device did not reconnect by itself. Press Connect fastboot.");
+          setFastbootConnected(false);
+        }
       } else {
         log("ok", "Rebooting");
         setFastbootConnected(false);
@@ -377,7 +386,7 @@ async function run(cmd: Command, line: string, file: File | null): Promise<boole
       return true;
     }
     case "adb-sideload": {
-      const ok = await confirmRisk(
+      const ok = cmd.preconfirmed || await confirmRisk(
         {
           risk: "data-loss",
           reason:
@@ -406,16 +415,43 @@ if (!("usb" in navigator)) {
   $<HTMLButtonElement>("btn-adb-connect").disabled = true;
 }
 
-$("btn-connect").addEventListener("click", async () => {
+async function connectFastboot(pairedOnly = false): Promise<boolean> {
   try {
-    await fb.connect();
+    if (pairedOnly) {
+      if (!(await fb.connectPaired())) return false;
+    } else {
+      await fb.connect();
+    }
     setFastbootConnected(true);
     log("ok", `Fastboot connected: ${fb.usbName}`);
     await refreshFastbootFacts();
+    return true;
   } catch (e) {
-    log("err", `Could not connect over fastboot: ${describeError(e)}`);
+    if (!pairedOnly) log("err", `Could not connect over fastboot: ${describeError(e)}`);
+    return false;
   }
-});
+}
+
+async function connectAdb(pairedOnly = false): Promise<boolean> {
+  if (!pairedOnly) log("info", "If the phone asks to allow USB debugging, tick “Always allow from this computer” and tap Allow.");
+  try {
+    const ok = await adb.connect(() => {
+      setAdbConnected(false);
+      log("info", "ADB device disconnected");
+    }, pairedOnly);
+    if (!ok) return false;
+    setAdbConnected(true);
+    log("ok", `ADB connected: ${adb.bannerText || adb.name}`);
+    await refreshAdbFacts();
+    return true;
+  } catch (e) {
+    // Quiet when polling in the background; report when the user pressed the button.
+    if (!pairedOnly) log("err", `Could not connect over ADB: ${describeError(e)}`);
+    return false;
+  }
+}
+
+$("btn-connect").addEventListener("click", () => connectFastboot());
 
 $("btn-disconnect").addEventListener("click", async () => {
   await fb.disconnect();
@@ -423,20 +459,7 @@ $("btn-disconnect").addEventListener("click", async () => {
   log("info", "Fastboot disconnected");
 });
 
-$("btn-adb-connect").addEventListener("click", async () => {
-  log("info", "If the phone asks to allow USB debugging, tap Allow.");
-  try {
-    await adb.connect(() => {
-      setAdbConnected(false);
-      log("info", "ADB device disconnected");
-    });
-    setAdbConnected(true);
-    log("ok", `ADB connected: ${adb.bannerText || adb.name}`);
-    await refreshAdbFacts();
-  } catch (e) {
-    log("err", `Could not connect over ADB: ${describeError(e)}`);
-  }
-});
+$("btn-adb-connect").addEventListener("click", () => connectAdb());
 
 $("btn-adb-disconnect").addEventListener("click", async () => {
   await adb.disconnect();
@@ -581,5 +604,34 @@ initPackageUI({
   confirmRisk,
   fastbootProduct: async () => (fb.connected ? ((await fb.getvar("product")) ?? "") : null),
 });
+
+initGuided({
+  log,
+  progress,
+  execute,
+  confirmRisk,
+  deviceInfo,
+  connectFastboot,
+  connectAdb,
+  fastbootConnected: () => fb.connected,
+  adbConnected: () => adb.connected,
+  getvar: async (name) => {
+    try {
+      return await fb.getvar(name);
+    } catch {
+      return null;
+    }
+  },
+});
+
+// Ask the browser not to evict site storage: the ADB key lives there, and losing it means the
+// phone asks "Allow USB debugging?" again.
+navigator.storage?.persist?.().catch(() => undefined);
+
+// Pick up a device this site may already use, without a click.
+void (async () => {
+  if (!("usb" in navigator)) return;
+  if (!(await connectAdb(true))) await connectFastboot(true);
+})();
 
 log("info", "Type help to see the commands. Nothing is sent to a device until you connect it.");

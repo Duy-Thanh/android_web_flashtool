@@ -8,7 +8,7 @@ export type Command =
   | { kind: "help" }
   | { kind: "clear" }
   | { kind: "getvar"; name: string }
-  | { kind: "flash"; partition: string; slot: SlotChoice; fileHint?: string }
+  | { kind: "flash"; partition: string; slot: SlotChoice; fileHint?: string; preconfirmed?: boolean }
   | { kind: "erase"; partition: string; slot: SlotChoice }
   | { kind: "boot"; fileHint?: string }
   | { kind: "set_active"; slot: "a" | "b" }
@@ -19,7 +19,7 @@ export type Command =
   | { kind: "adb-shell"; command: string }
   | { kind: "adb-getprop"; key?: string }
   | { kind: "adb-reboot"; target: string }
-  | { kind: "adb-sideload"; fileHint?: string };
+  | { kind: "adb-sideload"; fileHint?: string; preconfirmed?: boolean };
 
 export class ParseError extends Error {}
 

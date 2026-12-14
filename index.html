@@ -29,6 +29,21 @@
 
     <main class="layout">
       <section class="side" aria-label="Device and actions">
+        <section id="guided" class="panel guided" aria-labelledby="h-guided" data-running="false">
+          <h2 id="h-guided">Install a package</h2>
+          <p class="hint">
+            Drop the zip here (or anywhere on the page). Add its .sha256 file too and it will be checked.
+            Steps that could brick the phone are refused, not asked about.
+          </p>
+          <label class="drop">
+            <span>Drop files or choose them</span>
+            <input id="g-files" type="file" multiple accept=".zip,.sha256,.txt" />
+          </label>
+          <ol id="guided-steps" class="steps"></ol>
+          <div id="guided-checks"></div>
+          <div id="guided-action" class="guided-action"></div>
+        </section>
+
         <section class="panel" aria-labelledby="h-device">
           <h2 id="h-device">Device</h2>
           <p id="device-empty" class="hint">
@@ -130,6 +145,7 @@
       </form>
     </dialog>
 
+    <div class="drop-overlay" aria-hidden="true"><p>Drop to install</p></div>
     <input id="hidden-file" type="file" hidden />
     <script type="module" src="/src/main.ts"></script>
   </body>

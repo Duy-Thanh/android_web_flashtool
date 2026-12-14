@@ -1,0 +1,417 @@
+// Guided install: drop a package (or several) and the tool works out the steps.
+//
+// The guided path is deliberately narrower than the manual one. It refuses instead of
+// asking whenever something could brick the device:
+//   - never flashes bootloader/firmware partitions over fastboot (OTAs install those via recovery,
+//     after the anti-rollback check passes)
+//   - never wipes, erases, locks or unlocks
+//   - any failed safety check stops the run; there is no override here (use the manual panels)
+//   - checks that every target partition exists before writing anything
+//   - stops at the first error and never reboots after a failure
+
+import type { Command } from "./commands";
+import type { DeviceInfo } from "./checks";
+import { evaluate, packageFacts, worst, type Check } from "./checks";
+import { extractEntry, findExpectedHash, formatSize, openPackage, sha256, type PackageInfo } from "./package";
+import type { RiskAssessment } from "./safety";
+import { isCriticalPartition, stripSlot } from "./safety";
+import { renderChecks } from "./package-ui";
+
+export interface GuidedDeps {
+  log(kind: "cmd" | "out" | "ok" | "err" | "info", text: string): void;
+  progress(label: string | null, fraction?: number): void;
+  execute(cmd: Command, file?: File | null): Promise<boolean>;
+  confirmRisk(a: RiskAssessment, cliLine: string, title?: string): Promise<boolean>;
+  deviceInfo(): Promise<DeviceInfo | null>;
+  connectFastboot(pairedOnly: boolean): Promise<boolean>;
+  connectAdb(pairedOnly: boolean): Promise<boolean>;
+  fastbootConnected(): boolean;
+  adbConnected(): boolean;
+  getvar(name: string): Promise<string | null>;
+}
+
+type StepState = "pending" | "active" | "done" | "failed" | "skipped";
+interface Step {
+  label: string;
+  state: StepState;
+  detail?: string;
+}
+
+class Stop extends Error {}
+
+// Partitions the guided mode never touches, on top of the critical (bootloader/firmware) list.
+const NEVER_GUIDED = /^(userdata|metadata|cache|misc|frp|persist)$/;
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+export function initGuided(deps: GuidedDeps) {
+  const panel = $("guided");
+  const stepsEl = $<HTMLOListElement>("guided-steps");
+  const actionEl = $("guided-action");
+  const checksEl = $("guided-checks");
+  const picker = $<HTMLInputElement>("g-files");
+  let running = false;
+  let steps: Step[] = [];
+
+  // ---- files in: picker or drag-and-drop anywhere on the page ----
+  picker.addEventListener("change", () => {
+    if (picker.files?.length) start([...picker.files]);
+    picker.value = "";
+  });
+  let dragDepth = 0;
+  window.addEventListener("dragenter", (e) => {
+    if (!e.dataTransfer?.types.includes("Files")) return;
+    dragDepth++;
+    document.body.classList.add("dropping");
+  });
+  window.addEventListener("dragleave", () => {
+    if (--dragDepth <= 0) {
+      dragDepth = 0;
+      document.body.classList.remove("dropping");
+    }
+  });
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    document.body.classList.remove("dropping");
+    const files = [...(e.dataTransfer?.files ?? [])];
+    if (files.length) start(files);
+  });
+
+  // ---- step list ----
+  function setSteps(labels: string[]) {
+    steps = labels.map((label) => ({ label, state: "pending" }));
+    draw();
+  }
+  function step(i: number, state: StepState, detail?: string) {
+    steps[i].state = state;
+    if (detail !== undefined) steps[i].detail = detail;
+    draw();
+  }
+  function draw() {
+    stepsEl.replaceChildren(
+      ...steps.map((s) => {
+        const li = document.createElement("li");
+        li.dataset.state = s.state;
+        li.textContent = s.label;
+        if (s.detail) {
+          const d = document.createElement("span");
+          d.className = "detail";
+          d.textContent = s.detail;
+          li.append(d);
+        }
+        return li;
+      }),
+    );
+  }
+
+  /**
+   * Show buttons that need the user's click (WebUSB device prompts must come from a click),
+   * while `poll` keeps trying to finish the step without one. Resolves when either succeeds.
+   */
+  function action(
+    buttons: { label: string; onClick: () => Promise<boolean> }[],
+    hint: string,
+    poll: () => Promise<boolean>,
+  ): Promise<void> {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        actionEl.replaceChildren();
+        if (err) reject(err);
+        else resolve();
+      };
+      actionEl.replaceChildren();
+      const p = document.createElement("p");
+      p.className = "hint";
+      p.textContent = hint;
+      actionEl.append(p);
+      buttons.forEach((b, i) => {
+        const btn = document.createElement("button");
+        if (i === 0) btn.className = "primary";
+        btn.textContent = b.label;
+        btn.onclick = async () => {
+          if (await b.onClick()) finish();
+        };
+        actionEl.append(btn);
+      });
+      const cancel = document.createElement("button");
+      cancel.textContent = "Stop";
+      cancel.onclick = () => finish(new Stop("Stopped by you."));
+      actionEl.append(cancel);
+
+      void (async () => {
+        for (let i = 0; i < 120 && !settled; i++) {
+          if (await poll()) return finish();
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+      })();
+    });
+  }
+
+  /**
+   * Wait for the device to show up in `mode`. Devices this site was already allowed to use
+   * are picked up automatically; otherwise a button asks for one click.
+   */
+  async function waitForDevice(mode: "fastboot" | "adb", hint: string): Promise<void> {
+    const connected = () => (mode === "fastboot" ? deps.fastbootConnected() : deps.adbConnected());
+    const connect = (paired: boolean) => (mode === "fastboot" ? deps.connectFastboot(paired) : deps.connectAdb(paired));
+    if (connected()) return;
+    await action(
+      [{ label: mode === "fastboot" ? "Connect fastboot" : "Connect ADB", onClick: () => connect(false) }],
+      hint,
+      async () => connected() || (await connect(true)),
+    );
+    if (!connected()) throw new Stop(`No ${mode} device connected.`);
+  }
+
+  // ---- the run ----
+  async function start(files: File[]) {
+    if (running) return deps.log("err", "A guided install is already running.");
+    running = true;
+    panel.dataset.running = "true";
+    checksEl.replaceChildren();
+    try {
+      await run(files);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      const i = steps.findIndex((s) => s.state === "active");
+      if (i >= 0) step(i, "failed", msg);
+      deps.log("err", `Guided install stopped: ${msg}`);
+      actionEl.replaceChildren();
+    } finally {
+      running = false;
+      panel.dataset.running = "false";
+      deps.progress(null);
+    }
+  }
+
+  async function run(files: File[]) {
+    setSteps(["Read the files", "Verify checksums", "Find the phone", "Safety checks", "Confirm the plan"]);
+
+    // 1. Read
+    step(0, "active");
+    const hashTexts: string[] = [];
+    const zips: { file: File; info: PackageInfo }[] = [];
+    for (const f of files) {
+      if (/\.(sha256|sha256sum|txt)$/i.test(f.name) && f.size < 1 << 20) {
+        hashTexts.push(await f.text());
+        continue;
+      }
+      let info = await openPackage(f, f.name).catch(() => null);
+      if (!info) throw new Stop(`${f.name} is not a zip file.`);
+      let file = f;
+      // A wrapper around one nested zip (e.g. Google factory images): look inside it.
+      if (info.kind === "other" && info.nestedZips.length === 1) {
+        const z = info.nestedZips[0];
+        deps.log("info", `Extracting ${z.entryName} (${formatSize(z.size)})…`);
+        file = new File([await extractEntry(z.entry, (p) => deps.progress("Extracting", p))], z.entryName.split("/").pop()!);
+        info = await openPackage(file, file.name);
+      }
+      if (info.kind === "other") throw new Stop(`${f.name} has no images and no OTA payload. Use the manual panels for it.`);
+      zips.push({ file, info });
+    }
+    const images = zips.filter((z) => z.info.kind === "images");
+    const otas = zips.filter((z) => z.info.kind === "ota");
+    if (images.length > 1 || otas.length > 1) throw new Stop("Drop at most one image package and one OTA at a time.");
+    if (!images.length && !otas.length) throw new Stop("No package found among the files.");
+    const imgPkg = images[0] ?? null;
+    const otaPkg = otas[0] ?? null;
+    step(0, "done", [imgPkg && `${imgPkg.file.name}: ${imgPkg.info.images.length} images`, otaPkg && `${otaPkg.file.name}: OTA`].filter(Boolean).join("; "));
+
+    // 2. Checksums
+    step(1, "active");
+    const verified: string[] = [];
+    for (const z of zips) {
+      const expected = hashTexts.map((t) => findExpectedHash(t, z.file.name)).find(Boolean) ?? null;
+      if (!expected) continue;
+      const got = await sha256(z.file, (p) => deps.progress(`Hashing ${z.file.name}`, p));
+      deps.progress(null);
+      if (got !== expected) throw new Stop(`${z.file.name}: checksum does NOT match. The file is damaged or not the one published.`);
+      verified.push(z.file.name);
+    }
+    step(1, verified.length ? "done" : "skipped", verified.length ? `Matched: ${verified.join(", ")}` : "No .sha256 file was dropped with the package");
+
+    // 3. Device
+    step(2, "active");
+    const any = () => deps.adbConnected() || deps.fastbootConnected();
+    if (!any()) {
+      await action(
+        [
+          { label: "Connect ADB", onClick: () => deps.connectAdb(false) },
+          { label: "Connect fastboot", onClick: () => deps.connectFastboot(false) },
+        ],
+        "Plug in the phone. Running Android with USB debugging on, or in recovery: Connect ADB. In bootloader (fastboot) mode: Connect fastboot.",
+        async () => any() || (await deps.connectAdb(true)) || (await deps.connectFastboot(true)),
+      );
+    }
+    const device = await deps.deviceInfo();
+    if (!device) throw new Stop("No device connected.");
+    step(2, "done", `${device.codename ?? "unknown device"} over ${device.via}`);
+
+    // 4. Checks — any block stops the run
+    step(3, "active");
+    const all: Check[] = [];
+    const plan = imgPkg ? planImages(imgPkg.info) : null;
+    if (imgPkg && plan) {
+      all.push(...evaluate(device, packageFacts(imgPkg.info), { includesFirmware: false, needsFastbootUnlock: true }));
+      if (plan.flash.length === 0) all.push({ level: "block", text: "The image package has nothing the guided mode is allowed to flash." });
+    }
+    if (otaPkg) all.push(...evaluate(device, packageFacts(otaPkg.info), { includesFirmware: true, needsFastbootUnlock: false }));
+    // Manual mode only warns about packages that do not say which device they are for;
+    // the guided mode will not flash them at all.
+    for (const z of [imgPkg, otaPkg]) {
+      if (z && packageFacts(z.info).codenames.length === 0) {
+        all.push({
+          level: "block",
+          text: `${z.file.name} does not state which device it is for (no android-info.txt "require board=" / OTA "pre-device"). Use the manual panels if you are sure.`,
+        });
+      }
+    }
+    const unique = dedupe(all);
+    renderChecks(checksEl, unique);
+    if (worst(unique) === "block") {
+      throw new Stop("A safety check failed (see the list). The guided mode never overrides these.");
+    }
+    step(3, "done");
+
+    // 5. Plan + one confirmation
+    step(4, "active");
+    const lines: string[] = [];
+    if (plan && imgPkg) {
+      lines.push(...plan.flash.map((i) => `fastboot flash ${i.partition} ${i.entryName}`));
+      if (plan.skipped.length) lines.push(`(not flashed: ${plan.skipped.map((s) => s.partition).join(", ")})`);
+    }
+    if (otaPkg) lines.push("reboot to recovery", `adb sideload ${otaPkg.file.name}`);
+    const ok = await deps.confirmRisk(
+      {
+        risk: "data-loss",
+        reason:
+          "These steps will run in order. Keep the phone plugged in and do not touch it unless asked. " +
+          "Bootloader and firmware images are never flashed by the guided mode.",
+      },
+      lines.join("\n"),
+      "Install now?",
+    );
+    if (!ok) throw new Stop("Cancelled by you.");
+    step(4, "done");
+
+    if (imgPkg && plan) await runImages(imgPkg, plan);
+    if (otaPkg) await runOta(otaPkg, device);
+
+    steps.push({ label: "Finished", state: "done", detail: otaPkg ? "Use the recovery menu to reboot when you are ready." : "Reboot the phone when you are ready." });
+    draw();
+    deps.log("ok", "Guided install finished.");
+  }
+
+  interface PlanItem {
+    partition: string;
+    entryName: string;
+    entry: PackageInfo["images"][number];
+  }
+
+  function planImages(info: PackageInfo) {
+    const flash: PlanItem[] = [];
+    const skipped: PlanItem[] = [];
+    for (const img of info.images) {
+      const item = { partition: img.partition, entryName: img.entryName, entry: img };
+      if (isCriticalPartition(img.partition) || NEVER_GUIDED.test(stripSlot(img.partition))) skipped.push(item);
+      else flash.push(item);
+    }
+    return { flash, skipped };
+  }
+
+  async function runImages(pkg: { file: File; info: PackageInfo }, plan: { flash: PlanItem[] }) {
+    const base = steps.length;
+    steps.push({ label: "Reboot to fastboot", state: "pending" }, { label: "Check partitions", state: "pending" }, { label: `Flash ${plan.flash.length} image(s)`, state: "pending" });
+    draw();
+
+    step(base, "active");
+    if (!deps.fastbootConnected()) {
+      if (deps.adbConnected()) await mustRun({ kind: "adb-reboot", target: "bootloader" });
+      await waitForDevice("fastboot", "Waiting for the phone in fastboot mode. If nothing happens, press Connect fastboot.");
+    }
+    // Re-check the bootloader state now that fastboot can report it.
+    if ((await deps.getvar("unlocked")) !== "yes") throw new Stop("The bootloader is locked. Unlock it first (this wipes the device).");
+    step(base, "done");
+
+    // Every target must exist before anything is written. Partitions the bootloader does not
+    // know (logical partitions inside super) need fastbootd.
+    step(base + 1, "active");
+    let missing = await missingPartitions(plan.flash);
+    if (missing.length && (await deps.getvar("is-userspace")) !== "yes") {
+      deps.log("info", `Not known to the bootloader: ${missing.join(", ")}. Switching to fastbootd.`);
+      await mustRun({ kind: "reboot", target: "fastboot" });
+      if (!deps.fastbootConnected()) await waitForDevice("fastboot", "Waiting for fastbootd. If nothing happens, press Connect fastboot.");
+      missing = await missingPartitions(plan.flash);
+    }
+    if (missing.length) throw new Stop(`This device has no partition named: ${missing.join(", ")}. Nothing was flashed.`);
+    step(base + 1, "done");
+
+    step(base + 2, "active");
+    for (const [n, item] of plan.flash.entries()) {
+      step(base + 2, "active", `${n + 1}/${plan.flash.length}: ${item.partition}`);
+      const blob = await extractEntry(item.entry.entry, (p) => deps.progress(`Extracting ${item.partition}`, p));
+      deps.progress(null);
+      const file = new File([blob], item.entryName.split("/").pop()!);
+      await mustRun({ kind: "flash", partition: item.partition, slot: "current", fileHint: file.name, preconfirmed: true }, file);
+    }
+    step(base + 2, "done", `${plan.flash.length} image(s) from ${pkg.file.name}`);
+  }
+
+  async function missingPartitions(items: PlanItem[]): Promise<string[]> {
+    const slot = await deps.getvar("current-slot");
+    const missing: string[] = [];
+    for (const { partition } of items) {
+      const hasSlot = (await deps.getvar(`has-slot:${partition}`)) === "yes";
+      const name = hasSlot && slot && !/_(a|b)$/.test(partition) ? `${partition}_${slot}` : partition;
+      const size = await deps.getvar(`partition-size:${name}`);
+      if (!size) missing.push(partition);
+    }
+    return missing;
+  }
+
+  async function runOta(pkg: { file: File; info: PackageInfo }, before: DeviceInfo) {
+    const base = steps.length;
+    steps.push({ label: "Reboot to recovery sideload", state: "pending" }, { label: `Sideload ${pkg.file.name}`, state: "pending" });
+    draw();
+
+    step(base, "active");
+    const inSideload = deps.adbConnected() && (await deps.deviceInfo())?.sideloadOnly;
+    if (!inSideload) {
+      if (deps.fastbootConnected()) {
+        await mustRun({ kind: "reboot", target: "recovery" });
+        step(base, "active", "On the phone: Apply update → Apply from ADB");
+      } else if (deps.adbConnected()) {
+        await mustRun({ kind: "adb-reboot", target: "sideload" });
+      }
+      await waitForDevice(
+        "adb",
+        "When the phone shows the sideload screen (in recovery: Apply update → Apply from ADB), press Connect ADB if it is not picked up automatically.",
+      );
+    }
+    const now = await deps.deviceInfo();
+    const expected = packageFacts(pkg.info).codenames;
+    const codename = now?.codename ?? before.codename;
+    if (!codename || (expected.length && !expected.includes(codename))) {
+      throw new Stop(`The device in recovery reports "${codename}", which does not match the package (${expected.join(", ")}).`);
+    }
+    step(base, "done");
+
+    step(base + 1, "active");
+    await mustRun({ kind: "adb-sideload", fileHint: pkg.file.name, preconfirmed: true }, pkg.file);
+    step(base + 1, "done");
+  }
+
+  async function mustRun(cmd: Command, file?: File) {
+    if (!(await deps.execute(cmd, file ?? null))) throw new Stop("A step failed; see the console. Nothing further was done.");
+  }
+}
+
+function dedupe(checks: Check[]): Check[] {
+  const seen = new Set<string>();
+  return checks.filter((c) => (seen.has(c.text) ? false : (seen.add(c.text), true)));
+}
