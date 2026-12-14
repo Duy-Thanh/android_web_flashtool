@@ -14,6 +14,8 @@ export interface VbmetaInfo {
   rollbackIndex: number;
   rollbackIndexLocation: number;
   flags: number;
+  /** AVB public key that signed this vbmeta (same format as avb_pkmd.bin), if present. */
+  publicKey: Uint8Array | null;
 }
 
 /** Parse the AvbVBMetaImageHeader at the start of a vbmeta image. */
@@ -21,6 +23,13 @@ export function parseVbmetaHeader(partition: string, bytes: Uint8Array): VbmetaI
   if (bytes.length < 128) return null;
   if (String.fromCharCode(...bytes.subarray(0, 4)) !== "AVB0") return null;
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  // Public key lives in the auxiliary block, which follows the 256-byte header and the
+  // authentication block. Offsets in the header are relative to the auxiliary block.
+  const authSize = Number(v.getBigUint64(12));
+  const keyOffset = Number(v.getBigUint64(64));
+  const keySize = Number(v.getBigUint64(72));
+  const keyStart = 256 + authSize + keyOffset;
+  const publicKey = keySize > 0 && keyStart + keySize <= bytes.length ? bytes.slice(keyStart, keyStart + keySize) : null;
   // magic(4) + version(4+4) + auth/aux block sizes(8+8) + algorithm(4) + ten u64 offset/size
   // fields = 112, then rollback_index (u64), flags (u32), rollback_index_location (u32). Big-endian.
   return {
@@ -28,6 +37,7 @@ export function parseVbmetaHeader(partition: string, bytes: Uint8Array): VbmetaI
     rollbackIndex: Number(v.getBigUint64(112)),
     flags: v.getUint32(120),
     rollbackIndexLocation: v.getUint32(124),
+    publicKey,
   };
 }
 
@@ -88,8 +98,9 @@ export async function readOtaVbmeta(zip: Blob, payloadStart: number): Promise<Vb
     const first = ops[0];
     const raw = zip.slice(dataStart + first.dataOffset, dataStart + first.dataOffset + first.dataLength);
     let bytes: Uint8Array | null = null;
-    if (first.type === OpType.REPLACE) bytes = new Uint8Array(await raw.slice(0, 256).arrayBuffer());
-    else if (first.type === OpType.REPLACE_XZ) bytes = await firstBytes(new XzReadableStream(raw.stream()), 256);
+    // vbmeta images are a few KB; read up to 64 KiB so the public key is included.
+    if (first.type === OpType.REPLACE) bytes = new Uint8Array(await raw.slice(0, 65536).arrayBuffer());
+    else if (first.type === OpType.REPLACE_XZ) bytes = await firstBytes(new XzReadableStream(raw.stream()), 65536);
     // REPLACE_BZ and others: not supported, skip rather than guess.
     const info = bytes && parseVbmetaHeader(name, bytes);
     if (info) out.push(info);
@@ -151,4 +162,18 @@ function* fields(b: Uint8Array): Generator<[number, number, FieldValue]> {
     else if (wire === 5) i += 4;
     else throw new Error(`unsupported protobuf wire type ${wire}`);
   }
+}
+
+/**
+ * Validate an AVB public key blob (avb_pkmd.bin, as written by `avbtool extract_public_key`
+ * or `avbroot key extract-avb`): u32 key bits, u32 n0inv, modulus, r^2 mod n, all big-endian.
+ */
+export function isAvbPublicKey(bytes: Uint8Array): boolean {
+  if (bytes.length < 8) return false;
+  const bits = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0);
+  return [2048, 4096, 8192].includes(bits) && bytes.length === 8 + 2 * (bits / 8);
+}
+
+export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
 }

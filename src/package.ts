@@ -6,7 +6,7 @@
 // for `adb sideload` instead. The person decides what actually gets flashed.
 
 import { BlobReader, BlobWriter, TextWriter, ZipReader, type Entry, type FileEntry } from "@zip.js/zip.js";
-import { entryDataOffset, parseVbmetaHeader, readOtaVbmeta, type VbmetaInfo } from "./vbmeta";
+import { entryDataOffset, isAvbPublicKey, parseVbmetaHeader, readOtaVbmeta, type VbmetaInfo } from "./vbmeta";
 import { createSHA256 } from "hash-wasm";
 import { isCriticalPartition } from "./safety";
 
@@ -46,6 +46,8 @@ export interface PackageInfo {
   requirements: [string, string[]][];
   /** AVB vbmeta headers found in the package (rollback indexes). */
   vbmeta: VbmetaInfo[];
+  /** avb_pkmd.bin shipped inside the package, if any. */
+  avbKey: Uint8Array | null;
 }
 
 // Files worth showing to the user as-is: they describe how the package is meant to be flashed.
@@ -77,6 +79,7 @@ export async function openPackage(file: Blob, name: string): Promise<PackageInfo
     requiredBoards: [],
     requirements: [],
     vbmeta: [],
+    avbKey: null,
   };
 
   for (const e of entries) {
@@ -84,6 +87,9 @@ export async function openPackage(file: Blob, name: string): Promise<PackageInfo
     if (/\.img$/i.test(e.filename)) {
       const partition = guessPartition(e.filename);
       info.images.push({ entryName: e.filename, partition, size, critical: isCriticalPartition(partition), entry: e });
+    } else if (/(^|\/)avb_pkmd\.bin$/i.test(e.filename) && size <= 4096) {
+      const key = new Uint8Array(await (await e.getData(new BlobWriter())).arrayBuffer());
+      if (isAvbPublicKey(key)) info.avbKey = key;
     } else if (/\.zip$/i.test(e.filename)) {
       info.nestedZips.push({ entryName: e.filename, size, entry: e });
     } else if (TEXT_FILES.test(e.filename) && size <= MAX_TEXT) {
@@ -106,7 +112,7 @@ export async function openPackage(file: Blob, name: string): Promise<PackageInfo
       for (const img of info.images) {
         if (!/^vbmeta(_\w+)?$/.test(img.partition)) continue;
         const blob = await img.entry.getData(new BlobWriter());
-        const v = parseVbmetaHeader(img.partition, new Uint8Array(await blob.slice(0, 256).arrayBuffer()));
+        const v = parseVbmetaHeader(img.partition, new Uint8Array(await blob.slice(0, 65536).arrayBuffer()));
         if (v) info.vbmeta.push(v);
       }
     }

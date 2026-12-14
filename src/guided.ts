@@ -16,6 +16,7 @@ import { extractEntry, findExpectedHash, formatSize, openPackage, sha256, type P
 import type { RiskAssessment } from "./safety";
 import { isCriticalPartition, stripSlot } from "./safety";
 import { renderChecks } from "./package-ui";
+import { isAvbPublicKey, sameBytes } from "./vbmeta";
 
 export interface GuidedDeps {
   log(kind: "cmd" | "out" | "ok" | "err" | "info", text: string): void;
@@ -195,10 +196,17 @@ export function initGuided(deps: GuidedDeps) {
     // 1. Read
     step(0, "active");
     const hashTexts: string[] = [];
+    let droppedKey: { name: string; bytes: Uint8Array } | null = null;
     const zips: { file: File; info: PackageInfo }[] = [];
     for (const f of files) {
       if (/\.(sha256|sha256sum|txt)$/i.test(f.name) && f.size < 1 << 20) {
         hashTexts.push(await f.text());
+        continue;
+      }
+      if (/\.bin$/i.test(f.name)) {
+        const bytes = new Uint8Array(await f.arrayBuffer().catch(() => new ArrayBuffer(0)));
+        if (f.size > 4096 || !isAvbPublicKey(bytes)) throw new Stop(`${f.name} is not an AVB public key (avb_pkmd.bin).`);
+        droppedKey = { name: f.name, bytes };
         continue;
       }
       let info = await openPackage(f, f.name).catch(() => null);
@@ -220,7 +228,13 @@ export function initGuided(deps: GuidedDeps) {
     if (!images.length && !otas.length) throw new Stop("No package found among the files.");
     const imgPkg = images[0] ?? null;
     const otaPkg = otas[0] ?? null;
-    step(0, "done", [imgPkg && `${imgPkg.file.name}: ${imgPkg.info.images.length} images`, otaPkg && `${otaPkg.file.name}: OTA`].filter(Boolean).join("; "));
+    const packagedKey = imgPkg?.info.avbKey ?? otaPkg?.info.avbKey ?? null;
+    const avbKey = droppedKey ?? (packagedKey ? { name: "avb_pkmd.bin (from the package)", bytes: packagedKey } : null);
+    step(0, "done", [
+      imgPkg && `${imgPkg.file.name}: ${imgPkg.info.images.length} images`,
+      otaPkg && `${otaPkg.file.name}: OTA`,
+      avbKey && `AVB key: ${avbKey.name}`,
+    ].filter(Boolean).join("; "));
 
     // 2. Checksums
     step(1, "active");
@@ -271,6 +285,20 @@ export function initGuided(deps: GuidedDeps) {
         });
       }
     }
+    if (avbKey) {
+      // The key must be the one the package's vbmeta is signed with, or a relocked device
+      // would refuse to boot it. Read from the top-level vbmeta of whichever package has it.
+      const signer = [imgPkg, otaPkg]
+        .flatMap((z) => z?.info.vbmeta ?? [])
+        .find((v) => v.partition === "vbmeta" && v.publicKey)?.publicKey;
+      if (!signer) {
+        all.push({ level: "warn", text: "Could not read the key the package is signed with, so the AVB key could not be matched to it." });
+      } else if (!sameBytes(signer, avbKey.bytes)) {
+        all.push({ level: "block", text: `${avbKey.name} is not the key this package is signed with. Flashing it would make relocking fail.` });
+      } else {
+        all.push({ level: "ok", text: `${avbKey.name} matches the key the package is signed with.` });
+      }
+    }
     const unique = dedupe(all);
     renderChecks(checksEl, unique);
     if (worst(unique) === "block") {
@@ -285,6 +313,7 @@ export function initGuided(deps: GuidedDeps) {
       lines.push(...plan.flash.map((i) => `fastboot flash ${i.partition} ${i.entryName}`));
       if (plan.skipped.length) lines.push(`(not flashed: ${plan.skipped.map((s) => s.partition).join(", ")})`);
     }
+    if (avbKey) lines.unshift("fastboot erase avb_custom_key", `fastboot flash avb_custom_key ${avbKey.name}`);
     if (otaPkg) lines.push("reboot to recovery", `adb sideload ${otaPkg.file.name}`);
     const ok = await deps.confirmRisk(
       {
@@ -299,6 +328,7 @@ export function initGuided(deps: GuidedDeps) {
     if (!ok) throw new Stop("Cancelled by you.");
     step(4, "done");
 
+    if (avbKey) await runKey(avbKey);
     if (imgPkg && plan) await runImages(imgPkg, plan);
     if (otaPkg) await runOta(otaPkg, device);
 
@@ -360,6 +390,30 @@ export function initGuided(deps: GuidedDeps) {
       await mustRun({ kind: "flash", partition: item.partition, slot: "current", fileHint: file.name, preconfirmed: true }, file);
     }
     step(base + 2, "done", `${plan.flash.length} image(s) from ${pkg.file.name}`);
+  }
+
+  /** Set the custom AVB key (Pixel-style avb_custom_key). Needs the bootloader, not fastbootd. */
+  async function runKey(key: { name: string; bytes: Uint8Array }) {
+    const i = steps.length;
+    steps.push({ label: "Set the custom AVB key", state: "pending" });
+    draw();
+    step(i, "active");
+    if (!deps.fastbootConnected()) {
+      if (deps.adbConnected()) await mustRun({ kind: "adb-reboot", target: "bootloader" });
+      await waitForDevice("fastboot", "Waiting for the phone in fastboot mode. If nothing happens, press Connect fastboot.");
+    }
+    if ((await deps.getvar("is-userspace")) === "yes") {
+      await mustRun({ kind: "reboot", target: "bootloader" });
+      if (!deps.fastbootConnected()) await waitForDevice("fastboot", "Waiting for the bootloader. If nothing happens, press Connect fastboot.");
+    }
+    if ((await deps.getvar("unlocked")) !== "yes") throw new Stop("The bootloader is locked. The AVB key can only be set while unlocked.");
+    if (!(await deps.getvar("partition-size:avb_custom_key"))) {
+      throw new Stop("This device has no avb_custom_key partition, so it does not support custom AVB keys. Nothing was written.");
+    }
+    await mustRun({ kind: "erase", partition: "avb_custom_key", slot: "current", preconfirmed: true });
+    const file = new File([new Uint8Array(key.bytes)], "avb_pkmd.bin");
+    await mustRun({ kind: "flash", partition: "avb_custom_key", slot: "current", fileHint: key.name, preconfirmed: true }, file);
+    step(i, "done");
   }
 
   async function missingPartitions(items: PlanItem[]): Promise<string[]> {
