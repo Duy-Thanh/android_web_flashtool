@@ -27,6 +27,7 @@ If an `adb` server is running on the same computer it holds the device; run `adb
 Drop a package (and, ideally, its `.sha256` file) on the page. An optional `avb_pkmd.bin` (or one shipped inside the package) is written to `avb_custom_key` first, but only after it is confirmed to be the key the package's `vbmeta` is signed with, and only on devices that have that partition. The tool reads it, verifies the checksum, finds the phone, runs the safety checks, shows the plan once, then reboots and flashes or sideloads as needed. It is deliberately narrower than the manual panels:
 
 - bootloader and firmware partitions are never flashed over fastboot (an OTA installs them through recovery, only after the anti-rollback check passes)
+- for an OTA on an unlocked device, it first flashes the kernel and recovery images (`boot`, `init_boot`, `dtbo`, `vendor_kernel_boot`, `vendor_boot`, `recovery`, whichever exist) taken out of the OTA itself, each rebuilt from `payload.bin` and checked against the OTA's SHA-256 hashes, so the recovery that installs the OTA is the one built with it; then it reboots to recovery and sideloads
 - it never wipes, erases, locks or unlocks
 - a package that does not state which device it is for is refused
 - every target partition must exist before anything is written

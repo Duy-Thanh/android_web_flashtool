@@ -17,6 +17,7 @@ import type { RiskAssessment } from "./safety";
 import { isCriticalPartition, stripSlot } from "./safety";
 import { renderChecks } from "./package-ui";
 import { isAvbPublicKey, sameBytes } from "./vbmeta";
+import { extractPartition, readPayload } from "./payload";
 
 export interface GuidedDeps {
   log(kind: "cmd" | "out" | "ok" | "err" | "info", text: string): void;
@@ -39,6 +40,12 @@ interface Step {
 }
 
 class Stop extends Error {}
+
+// Images that carry the kernel and recovery. Before sideloading an OTA onto an unlocked
+// device, these are flashed from the OTA itself, so the recovery that installs the OTA is
+// the one built with it (stock recovery would reject a third-party OTA). Same set the
+// LineageOS install guides flash by hand. None of them is a bootloader/firmware partition.
+const RECOVERY_IMAGES = ["boot", "init_boot", "dtbo", "vendor_kernel_boot", "vendor_boot", "recovery"];
 
 // Partitions the guided mode never touches, on top of the critical (bootloader/firmware) list.
 const NEVER_GUIDED = /^(userdata|metadata|cache|misc|frp|persist)$/;
@@ -314,7 +321,17 @@ export function initGuided(deps: GuidedDeps) {
       if (plan.skipped.length) lines.push(`(not flashed: ${plan.skipped.map((s) => s.partition).join(", ")})`);
     }
     if (avbKey) lines.unshift("fastboot erase avb_custom_key", `fastboot flash avb_custom_key ${avbKey.name}`);
-    if (otaPkg) lines.push("reboot to recovery", `adb sideload ${otaPkg.file.name}`);
+    let otaBoot: string[] = [];
+    if (otaPkg) {
+      if (otaPkg.info.payloadStart === null) throw new Stop(`${otaPkg.file.name}: payload.bin is compressed inside the zip; this is not a standard A/B OTA.`);
+      const payload = await readPayload(otaPkg.file, otaPkg.info.payloadStart);
+      const fromImages = new Set(plan?.flash.map((i) => stripSlot(i.partition)) ?? []);
+      // Only when the bootloader is (or may be) unlocked: a locked device cannot be flashed,
+      // and its current recovery must already accept the OTA.
+      otaBoot = device.unlocked === false ? [] : RECOVERY_IMAGES.filter((p) => payload.partitions.has(p) && !fromImages.has(p));
+      lines.push(...otaBoot.map((p) => `fastboot flash ${p} <${p} from ${otaPkg.file.name}>`));
+      lines.push("reboot to recovery", `adb sideload ${otaPkg.file.name}`);
+    }
     const ok = await deps.confirmRisk(
       {
         risk: "data-loss",
@@ -330,6 +347,7 @@ export function initGuided(deps: GuidedDeps) {
 
     if (avbKey) await runKey(avbKey);
     if (imgPkg && plan) await runImages(imgPkg, plan);
+    if (otaPkg && otaBoot.length) await runOtaBootImages(otaPkg, otaBoot);
     if (otaPkg) await runOta(otaPkg, device);
 
     steps.push({ label: "Finished", state: "done", detail: otaPkg ? "Use the recovery menu to reboot when you are ready." : "Reboot the phone when you are ready." });
@@ -414,6 +432,39 @@ export function initGuided(deps: GuidedDeps) {
     const file = new File([new Uint8Array(key.bytes)], "avb_pkmd.bin");
     await mustRun({ kind: "flash", partition: "avb_custom_key", slot: "current", fileHint: key.name, preconfirmed: true }, file);
     step(i, "done");
+  }
+
+  /** Flash the kernel/recovery images taken out of the OTA, verified against its checksums. */
+  async function runOtaBootImages(pkg: { file: File; info: PackageInfo }, names: string[]) {
+    const i = steps.length;
+    steps.push({ label: `Flash recovery images from the OTA (${names.join(", ")})`, state: "pending" });
+    draw();
+    step(i, "active");
+    if (!deps.fastbootConnected()) {
+      if (deps.adbConnected()) await mustRun({ kind: "adb-reboot", target: "bootloader" });
+      await waitForDevice("fastboot", "Waiting for the phone in fastboot mode. If nothing happens, press Connect fastboot.");
+    }
+    if ((await deps.getvar("unlocked")) !== "yes") {
+      step(i, "skipped", "Bootloader is locked: the installed recovery must accept this OTA by itself.");
+      return;
+    }
+    const missing = await missingPartitions(names.map((n) => ({ partition: n, entryName: n, entry: null as never })));
+    if (missing.length) throw new Stop(`This device has no partition named: ${missing.join(", ")}. Nothing was flashed.`);
+
+    const payload = await readPayload(pkg.file, pkg.info.payloadStart!);
+    // Extract and verify everything first, so a damaged OTA stops before the first write.
+    const images: [string, Uint8Array][] = [];
+    for (const name of names) {
+      step(i, "active", `Extracting and verifying ${name}…`);
+      images.push([name, await extractPartition(pkg.file, payload, name, (p) => deps.progress(`Extracting ${name}`, p))]);
+      deps.progress(null);
+    }
+    for (const [name, bytes] of images) {
+      step(i, "active", `Flashing ${name}…`);
+      const file = new File([bytes as Uint8Array<ArrayBuffer>], `${name}.img`);
+      await mustRun({ kind: "flash", partition: name, slot: "current", fileHint: `${name}.img`, preconfirmed: true }, file);
+    }
+    step(i, "done", "Extracted from the OTA and checked against its SHA-256 hashes");
   }
 
   async function missingPartitions(items: PlanItem[]): Promise<string[]> {
