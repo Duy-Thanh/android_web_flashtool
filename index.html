@@ -40,6 +40,15 @@
             <span>Drop files or choose them</span>
             <input id="g-files" type="file" multiple accept=".zip,.sha256,.txt,.bin" />
           </label>
+          <label class="check">
+            <input id="g-wipe" type="checkbox" />
+            <span>Erase all data on the phone (factory reset)</span>
+          </label>
+          <p class="hint">
+            Off by default: apps, settings and files are kept, like a normal system update. Turn it on only
+            when you want a clean phone, or when moving from a different OS (for example stock Android to
+            LineageOS), which usually will not boot over the old data.
+          </p>
           <ol id="guided-steps" class="steps"></ol>
           <div id="guided-checks"></div>
           <div id="guided-action" class="guided-action"></div>

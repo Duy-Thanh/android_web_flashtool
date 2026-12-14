@@ -58,6 +58,7 @@ export function initGuided(deps: GuidedDeps) {
   const actionEl = $("guided-action");
   const checksEl = $("guided-checks");
   const picker = $<HTMLInputElement>("g-files");
+  const wipeBox = $<HTMLInputElement>("g-wipe");
   let running = false;
   let steps: Step[] = [];
 
@@ -198,6 +199,8 @@ export function initGuided(deps: GuidedDeps) {
   }
 
   async function run(files: File[]) {
+    // Read once at the start: changing the box mid-run must not change what happens.
+    const wipe = wipeBox.checked;
     setSteps(["Read the files", "Verify checksums", "Find the phone", "Safety checks", "Confirm the plan"]);
 
     // 1. Read
@@ -306,6 +309,9 @@ export function initGuided(deps: GuidedDeps) {
         all.push({ level: "ok", text: `${avbKey.name} matches the key the package is signed with.` });
       }
     }
+    if (wipe && device.unlocked === false) {
+      all.push({ level: "block", text: "Erasing data needs an unlocked bootloader. Untick “Erase all data”, or reset from the phone's recovery menu." });
+    }
     const unique = dedupe(all);
     renderChecks(checksEl, unique);
     if (worst(unique) === "block") {
@@ -332,15 +338,24 @@ export function initGuided(deps: GuidedDeps) {
       lines.push(...otaBoot.map((p) => `fastboot flash ${p} <${p} from ${otaPkg.file.name}>`));
       lines.push("reboot to recovery", `adb sideload ${otaPkg.file.name}`);
     }
+    if (wipe) {
+      // Wipe last in fastboot, i.e. before rebooting to recovery for the sideload, or at the end.
+      const at = otaPkg ? lines.indexOf("reboot to recovery") : lines.length;
+      lines.splice(at < 0 ? lines.length : at, 0, "fastboot erase userdata", "fastboot erase metadata");
+    }
     const ok = await deps.confirmRisk(
       {
-        risk: "data-loss",
+        risk: wipe ? "critical" : "data-loss",
         reason:
           "These steps will run in order. Keep the phone plugged in and do not touch it unless asked. " +
-          "Bootloader and firmware images are never flashed by the guided mode.",
+          "Bootloader and firmware images are never flashed by the guided mode. " +
+          (wipe
+            ? "ALL DATA ON THE PHONE WILL BE ERASED: apps, accounts, photos, files."
+            : "Your data is kept. If the phone does not start after moving from a different OS, run this again with “Erase all data” ticked."),
+        confirmText: wipe ? "erase" : undefined,
       },
       lines.join("\n"),
-      "Install now?",
+      wipe ? "Install and erase all data?" : "Install now (keep data)?",
     );
     if (!ok) throw new Stop("Cancelled by you.");
     step(4, "done");
@@ -348,6 +363,7 @@ export function initGuided(deps: GuidedDeps) {
     if (avbKey) await runKey(avbKey);
     if (imgPkg && plan) await runImages(imgPkg, plan);
     if (otaPkg && otaBoot.length) await runOtaBootImages(otaPkg, otaBoot);
+    if (wipe) await runWipe();
     if (otaPkg) await runOta(otaPkg, device);
 
     steps.push({ label: "Finished", state: "done", detail: otaPkg ? "Use the recovery menu to reboot when you are ready." : "Reboot the phone when you are ready." });
@@ -465,6 +481,24 @@ export function initGuided(deps: GuidedDeps) {
       await mustRun({ kind: "flash", partition: name, slot: "current", fileHint: `${name}.img`, preconfirmed: true }, file);
     }
     step(i, "done", "Extracted from the OTA and checked against its SHA-256 hashes");
+  }
+
+  /** Factory reset from fastboot. Only ever runs when the user ticked the box and typed "erase". */
+  async function runWipe() {
+    const i = steps.length;
+    steps.push({ label: "Erase all data", state: "pending" });
+    draw();
+    step(i, "active");
+    if (!deps.fastbootConnected()) {
+      if (deps.adbConnected()) await mustRun({ kind: "adb-reboot", target: "bootloader" });
+      await waitForDevice("fastboot", "Waiting for the phone in fastboot mode. If nothing happens, press Connect fastboot.");
+    }
+    if ((await deps.getvar("unlocked")) !== "yes") throw new Stop("The bootloader is locked; data cannot be erased from fastboot.");
+    for (const p of ["userdata", "metadata"]) {
+      if (!(await deps.getvar(`partition-size:${p}`))) continue; // e.g. no metadata partition on older devices
+      await mustRun({ kind: "erase", partition: p, slot: "current", preconfirmed: true });
+    }
+    step(i, "done", "The phone will set itself up as new on the next boot");
   }
 
   async function missingPartitions(items: PlanItem[]): Promise<string[]> {
