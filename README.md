@@ -37,4 +37,4 @@ Pushing to `main` deploys `dist/` to GitHub Pages (Settings → Pages → Source
 1. ✅ Fastboot: connect, device info, flash/erase/boot, reboot, slots, console, risk confirmations.
 2. ✅ ADB over WebUSB: shell, device properties, reboot, `adb sideload` for recovery.
 3. ✅ Packages: open a zip (fastboot images, Google factory images, OTAs), verify its SHA-256, flash a chosen set in order or sideload an OTA.
-4. Optional per-device notes (for example known anti-rollback releases), shown as warnings only.
+4. ✅ Safety checks against the connected device: device match, known anti-rollback bumps (Pixel table, Xiaomi `anti`), bootloader lock state, battery level, security patch direction. In manual mode a failed check needs a typed override.

@@ -182,3 +182,8 @@ input, select {
 .pkg-text summary { cursor: pointer; font: 0.82rem var(--mono); color: var(--muted); }
 .pkg-text pre { max-height: 14rem; overflow: auto; background: var(--bench); padding: 0.6rem; border-radius: 4px; font: 0.75rem/1.45 var(--mono); white-space: pre-wrap; }
 .confirm .cmd { white-space: pre-wrap; }
+
+.checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.3rem; font-size: 0.83rem; }
+.checks li { padding: 0.35rem 0.55rem 0.35rem 0.8rem; border-left: 3px solid var(--ok); background: #fff; border-radius: 0 4px 4px 0; }
+.checks li[data-level="warn"] { border-left-color: var(--caution); }
+.checks li[data-level="block"] { border-left-color: var(--fault); color: var(--fault); }

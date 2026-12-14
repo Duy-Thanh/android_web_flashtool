@@ -8,6 +8,8 @@ import { AdbClient } from "./adb";
 import { parse, ParseError, HELP, type Command } from "./commands";
 import { assessErase, assessFlash, assessRaw, type RiskAssessment } from "./safety";
 import { initPackageUI } from "./package-ui";
+import { buildDate } from "./devices";
+import type { DeviceInfo } from "./checks";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -509,7 +511,70 @@ input.addEventListener("keydown", (ev) => {
   }
 });
 
+/** Read what the safety checks need from whichever connection is open (ADB preferred: it knows more). */
+async function deviceInfo(): Promise<DeviceInfo | null> {
+  if (adb.connected) {
+    const prop = async (k: string) => {
+      try {
+        return (await adb.getprop(k)) || null;
+      } catch {
+        return null;
+      }
+    };
+    const codename = await prop("ro.product.device");
+    if (codename === null) {
+      // No shell: recovery waiting for sideload. Only the banner is available.
+      return {
+        via: "adb", codename: adb.bannerDevice, firmwareDate: null, securityPatch: null,
+        anti: null, unlocked: null, battery: null, sideloadOnly: true,
+      };
+    }
+    let battery: number | null = null;
+    try {
+      const m = (await adb.shell("dumpsys battery")).match(/^\s*level:\s*(\d+)/m);
+      if (m) battery = Number(m[1]);
+    } catch {
+      /* no dumpsys in recovery */
+    }
+    const locked = await prop("ro.boot.flash.locked");
+    return {
+      via: "adb",
+      codename,
+      firmwareDate: buildDate(await prop("ro.vendor.build.fingerprint")) ?? buildDate(await prop("ro.build.fingerprint")),
+      securityPatch: await prop("ro.build.version.security_patch"),
+      anti: null,
+      unlocked: locked === null ? null : locked === "0",
+      battery,
+      sideloadOnly: false,
+    };
+  }
+  if (fb.connected) {
+    const v = async (k: string) => {
+      try {
+        return await fb.getvar(k);
+      } catch {
+        return null;
+      }
+    };
+    const anti = await v("anti");
+    const level = (await v("battery-level")) ?? (await v("battery-soc"));
+    const unlocked = await v("unlocked");
+    return {
+      via: "fastboot",
+      codename: await v("product"),
+      firmwareDate: null, // fastboot does not expose a build date
+      securityPatch: null,
+      anti: anti && /^\d+$/.test(anti) ? Number(anti) : null,
+      unlocked: unlocked === null ? null : unlocked === "yes",
+      battery: level && /^\d+$/.test(level) ? Number(level) : null,
+      sideloadOnly: false,
+    };
+  }
+  return null;
+}
+
 initPackageUI({
+  deviceInfo,
   execute,
   log,
   progress,
