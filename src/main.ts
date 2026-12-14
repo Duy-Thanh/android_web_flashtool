@@ -9,6 +9,7 @@ import { parse, ParseError, HELP, type Command } from "./commands";
 import { assessErase, assessFlash, assessRaw, type RiskAssessment } from "./safety";
 import { initPackageUI } from "./package-ui";
 import { initGuided } from "./guided";
+import { detectPhone } from "./usbmode";
 import { buildDate } from "./devices";
 import type { DeviceInfo } from "./checks";
 
@@ -633,7 +634,11 @@ navigator.storage?.persist?.().catch(() => undefined);
 // Pick up a device this site may already use, without a click.
 void (async () => {
   if (!("usb" in navigator)) return;
-  if (!(await connectAdb(true))) await connectFastboot(true);
+  if ((await connectAdb(true)) || (await connectFastboot(true))) return;
+  const found = await detectPhone(false);
+  if (found?.mode === "android-no-debugging") {
+    log("info", "A phone is plugged in, running Android with USB debugging off. Turn on USB debugging, or start it in fastboot mode (Power + Volume down).");
+  }
 })();
 
 log("info", "Type help to see the commands. Nothing is sent to a device until you connect it.");
