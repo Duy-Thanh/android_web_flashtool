@@ -3,6 +3,7 @@
 
 import { buildDate, checkArb, packageAntiVersion } from "./devices";
 import type { PackageInfo } from "./package";
+import { indexAsDate } from "./vbmeta";
 
 export interface DeviceInfo {
   via: "adb" | "fastboot";
@@ -23,6 +24,8 @@ export interface PackageFacts {
   firmwareDate: string | null;
   securityPatch: string | null;
   anti: number | null;
+  /** Lowest AVB rollback index in the package, as a date, if it is a timestamp. */
+  rollbackDate: string | null;
 }
 
 export type CheckLevel = "ok" | "warn" | "block";
@@ -48,7 +51,9 @@ export function packageFacts(info: PackageInfo): PackageFacts {
   for (const t of info.texts) {
     if (/flash_all|flash-all/i.test(t.name)) anti ??= packageAntiVersion(t.content);
   }
-  return { codenames, firmwareDate, securityPatch: meta.get("post-security-patch-level") ?? null, anti };
+  const indexes = info.vbmeta.map((v) => v.rollbackIndex).filter((n) => n > 0);
+  const rollbackDate = indexes.length ? indexAsDate(Math.min(...indexes)) : null;
+  return { codenames, firmwareDate, securityPatch: meta.get("post-security-patch-level") ?? null, anti, rollbackDate };
 }
 
 /**
@@ -110,12 +115,25 @@ export function evaluate(
     checks.push({ level: "ok", text: `Battery at ${device.battery}%.` });
   }
 
-  // 5. Security patch going backwards: installs fine while unlocked, but relocking would fail to boot.
-  if (device.securityPatch && pkg.securityPatch && pkg.securityPatch < device.securityPatch) {
-    checks.push({
-      level: "warn",
-      text: `The package's security patch (${pkg.securityPatch}) is older than the device's (${device.securityPatch}). Do not relock the bootloader on this build.`,
-    });
+  // 5. Relocking. The bootloader compares vbmeta rollback indexes with the highest value it
+  // stored while locked. That stored value cannot be read, so the device's stock security
+  // patch is used as the estimate. Installing is fine while unlocked either way.
+  if (device.securityPatch) {
+    if (pkg.rollbackDate) {
+      if (pkg.rollbackDate < device.securityPatch) {
+        checks.push({
+          level: "warn",
+          text: `The package's AVB rollback index corresponds to ${pkg.rollbackDate}, older than the device's patch level (${device.securityPatch}). It will install and run unlocked, but relocking the bootloader would likely leave it unbootable. Wait for a build whose index is at least ${device.securityPatch} before relocking.`,
+        });
+      } else {
+        checks.push({ level: "ok", text: `AVB rollback index (${pkg.rollbackDate}) is not older than the device's patch level; relocking is not blocked by rollback protection.` });
+      }
+    } else if (pkg.securityPatch && pkg.securityPatch < device.securityPatch) {
+      checks.push({
+        level: "warn",
+        text: `Could not read the package's AVB rollback index. Its security patch (${pkg.securityPatch}) is older than the device's (${device.securityPatch}); if the index follows the patch, relocking would fail. Check before relocking.`,
+      });
+    }
   }
   return checks;
 }

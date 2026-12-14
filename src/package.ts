@@ -6,6 +6,7 @@
 // for `adb sideload` instead. The person decides what actually gets flashed.
 
 import { BlobReader, BlobWriter, TextWriter, ZipReader, type Entry, type FileEntry } from "@zip.js/zip.js";
+import { entryDataOffset, parseVbmetaHeader, readOtaVbmeta, type VbmetaInfo } from "./vbmeta";
 import { createSHA256 } from "hash-wasm";
 import { isCriticalPartition } from "./safety";
 
@@ -43,6 +44,8 @@ export interface PackageInfo {
   requiredBoards: string[];
   /** Other "require key=value" lines from android-info.txt. */
   requirements: [string, string[]][];
+  /** AVB vbmeta headers found in the package (rollback indexes). */
+  vbmeta: VbmetaInfo[];
 }
 
 // Files worth showing to the user as-is: they describe how the package is meant to be flashed.
@@ -73,6 +76,7 @@ export async function openPackage(file: Blob, name: string): Promise<PackageInfo
     otaMetadata: new Map(),
     requiredBoards: [],
     requirements: [],
+    vbmeta: [],
   };
 
   for (const e of entries) {
@@ -90,8 +94,25 @@ export async function openPackage(file: Blob, name: string): Promise<PackageInfo
     }
   }
 
-  if (entries.some((e) => e.filename === "payload.bin")) info.kind = "ota";
+  const payload = entries.find((e) => e.filename === "payload.bin");
+  if (payload) info.kind = "ota";
   else if (info.images.length > 0) info.kind = "images";
+
+  // Rollback indexes. Best effort: a package we cannot read them from is still usable.
+  try {
+    if (payload && payload.compressionMethod === 0) {
+      info.vbmeta = await readOtaVbmeta(file, await entryDataOffset(file, payload.offset));
+    } else {
+      for (const img of info.images) {
+        if (!/^vbmeta(_\w+)?$/.test(img.partition)) continue;
+        const blob = await img.entry.getData(new BlobWriter());
+        const v = parseVbmetaHeader(img.partition, new Uint8Array(await blob.slice(0, 256).arrayBuffer()));
+        if (v) info.vbmeta.push(v);
+      }
+    }
+  } catch {
+    info.vbmeta = [];
+  }
 
   await reader.close();
   return info;

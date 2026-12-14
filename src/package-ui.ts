@@ -7,6 +7,7 @@ import type { SlotChoice } from "./fastboot";
 import type { RiskAssessment } from "./safety";
 import { isCriticalPartition } from "./safety";
 import { evaluate, packageFacts, worst, type Check, type DeviceInfo } from "./checks";
+import { indexAsDate } from "./vbmeta";
 import {
   extractEntry,
   findExpectedHash,
@@ -154,6 +155,14 @@ export function initPackageUI(deps: PackageDeps) {
       view.append(
         el("p", { className: "hint" }, "Also requires: " + info.requirements.map(([k, v]) => `${k}=${v.join("|")}`).join("; ")),
       );
+    }
+
+    if (info.vbmeta.length) {
+      const parts = info.vbmeta.map((v) => {
+        const d = indexAsDate(v.rollbackIndex);
+        return `${v.partition}: ${v.rollbackIndex}${d ? ` (${d})` : ""}${v.flags ? `, flags ${v.flags}` : ""}`;
+      });
+      view.append(el("p", { className: "hint" }, `AVB rollback index: ${parts.join("; ")}`));
     }
 
     if (info.kind !== "other") {
