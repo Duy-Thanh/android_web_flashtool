@@ -19,6 +19,7 @@ import { renderChecks } from "./package-ui";
 import { isAvbPublicKey, sameBytes } from "./vbmeta";
 import { extractPartition, readPayload } from "./payload";
 import { detectPhone, MODE_TEXT, type UsbMode } from "./usbmode";
+import { parseAccounts, parseScreenLock } from "./frp";
 
 export interface GuidedDeps {
   log(kind: "cmd" | "out" | "ok" | "err" | "info", text: string): void;
@@ -33,6 +34,8 @@ export interface GuidedDeps {
   getvar(name: string): Promise<string | null>;
   /** `getprop` over ADB; null when unavailable (no ADB, or no shell). */
   adbProp(name: string): Promise<string | null>;
+  /** Run a shell command over ADB; null when unavailable. */
+  adbShell(command: string): Promise<string | null>;
 }
 
 type StepState = "pending" | "active" | "done" | "failed" | "skipped";
@@ -305,6 +308,9 @@ export function initGuided(deps: GuidedDeps) {
       }
     }
     if (lock) all.push(...lockPreconditions(device));
+    // A wipe (or a lock, which wipes too) with a Google account or screen lock still set up
+    // arms Factory Reset Protection, and the new OS then cannot set a screen lock.
+    if (wipe || lock) all.push(...(await frpChecks(device)));
     if (wipe && device.unlocked === false) {
       all.push({ level: "block", text: "Erasing data needs an unlocked bootloader. Untick “Erase all data”, or reset from the phone's recovery menu." });
     }
@@ -636,6 +642,27 @@ export function initGuided(deps: GuidedDeps) {
     step(i + 1, "active", "Confirm on the phone with the volume and power keys");
     await mustRun({ kind: "raw", command: "flashing lock" });
     step(i + 1, "done", "Locked. Keep OEM unlocking on in Developer options.");
+  }
+
+  async function frpChecks(d: DeviceInfo): Promise<Check[]> {
+    const howTo =
+      "In the current Android: Settings → Passwords & accounts → remove every Google account, and Security → Screen lock → None. Then run this again.";
+    if (d.via !== "adb" || d.sideloadOnly) {
+      return [{
+        level: "warn",
+        text: "Could not check for Google accounts or a screen lock (the phone is not running Android with USB debugging). If it had either, remove them in Android before erasing data, or the new OS will not be able to set a screen lock.",
+      }];
+    }
+    const accounts = parseAccounts((await deps.adbShell("dumpsys account")) ?? "");
+    const locked = parseScreenLock((await deps.adbShell("dumpsys lock_settings")) ?? "");
+    const c: Check[] = [];
+    if (accounts === null) c.push({ level: "warn", text: "Could not read the phone's accounts. Make sure no Google account is signed in before erasing data." });
+    else if (accounts > 0) c.push({ level: "block", text: `${accounts} Google account(s) are signed in. Erasing data now arms Factory Reset Protection and the new OS will not be able to set a PIN or password. ${howTo}` });
+    else c.push({ level: "ok", text: "No Google account is signed in." });
+    if (locked === null) c.push({ level: "warn", text: "Could not read whether a screen lock is set. Turn it off before erasing data." });
+    else if (locked) c.push({ level: "block", text: `A screen lock (PIN, pattern or password) is set. ${howTo}` });
+    else c.push({ level: "ok", text: "No screen lock is set." });
+    return c;
   }
 
   async function missingPartitions(items: PlanItem[]): Promise<string[]> {
