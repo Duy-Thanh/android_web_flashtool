@@ -36,6 +36,8 @@ export interface GuidedDeps {
   adbProp(name: string): Promise<string | null>;
   /** Run a shell command over ADB; null when unavailable. */
   adbShell(command: string): Promise<string | null>;
+  /** Send a raw fastboot command and return its text output; null on failure. */
+  fastbootRaw(command: string): Promise<string | null>;
 }
 
 type StepState = "pending" | "active" | "done" | "failed" | "skipped";
@@ -276,13 +278,18 @@ export function initGuided(deps: GuidedDeps) {
 
     // 4. Checks — any block stops the run
     step(3, "active");
+    // Locked bootloader but the run needs fastboot writes (erase data, AVB key, images):
+    // unlock it as the first step. Unlocking itself erases all data.
+    const needsUnlock = device.unlocked === false && (wipe || !!avbKey || !!imgPkg);
+    // Checks below judge the phone as it will be after that unlock.
+    const dev: DeviceInfo = needsUnlock ? { ...device, unlocked: true } : device;
     const all: Check[] = [];
     const plan = imgPkg ? planImages(imgPkg.info) : null;
     if (imgPkg && plan) {
-      all.push(...evaluate(device, packageFacts(imgPkg.info), { includesFirmware: false, needsFastbootUnlock: true }));
+      all.push(...evaluate(dev, packageFacts(imgPkg.info), { includesFirmware: false, needsFastbootUnlock: true }));
       if (plan.flash.length === 0) all.push({ level: "block", text: "The image package has nothing the guided mode is allowed to flash." });
     }
-    if (otaPkg) all.push(...evaluate(device, packageFacts(otaPkg.info), { includesFirmware: true, needsFastbootUnlock: false }));
+    if (otaPkg) all.push(...evaluate(dev, packageFacts(otaPkg.info), { includesFirmware: true, needsFastbootUnlock: false }));
     // Manual mode only warns about packages that do not say which device they are for;
     // the guided mode will not flash them at all.
     for (const z of [imgPkg, otaPkg]) {
@@ -307,16 +314,18 @@ export function initGuided(deps: GuidedDeps) {
         all.push({ level: "ok", text: `${avbKey.name} matches the key the package is signed with.` });
       }
     }
-    if (lock) all.push(...lockPreconditions(device));
-    // A wipe (or a lock, which wipes too) with a Google account or screen lock still set up
-    // arms Factory Reset Protection, and the new OS then cannot set a screen lock.
-    if (wipe || lock) all.push(...(await frpChecks(device)));
-    if (wipe && device.unlocked === false) {
-      all.push({ level: "block", text: "Erasing data needs an unlocked bootloader. Untick “Erase all data”, or reset from the phone's recovery menu." });
+    if (device.unlocked === false && lock && !needsUnlock) {
+      all.push({ level: "block", text: "The bootloader is already locked; untick “Lock the bootloader afterwards”." });
+    } else {
+      if (lock) all.push(...lockPreconditions(dev));
+      // Erasing data, locking and unlocking all wipe the phone. With a Google account or
+      // screen lock still set up that arms Factory Reset Protection, and the new OS then
+      // cannot set a screen lock.
+      if (wipe || lock || needsUnlock) all.push(...(await frpChecks(device)));
     }
+    if (needsUnlock) all.push(...(await unlockChecks(device)));
     function lockPreconditions(d: DeviceInfo): Check[] {
       const c: Check[] = [];
-      if (d.unlocked === false) c.push({ level: "block", text: "The bootloader is already locked." });
       if (!otaPkg) c.push({ level: "block", text: "Locking is only offered together with a full OTA install, so the whole system is signed by one key." });
       if (!avbKey) c.push({ level: "block", text: "Locking needs the custom AVB key (avb_pkmd.bin) installed in this run; drop it with the package." });
       const signer = otaPkg?.info.vbmeta.find((v) => v.partition === "vbmeta" && v.publicKey)?.publicKey;
@@ -357,7 +366,7 @@ export function initGuided(deps: GuidedDeps) {
       const fromImages = new Set(plan?.flash.map((i) => stripSlot(i.partition)) ?? []);
       // Only when the bootloader is (or may be) unlocked: a locked device cannot be flashed,
       // and its current recovery must already accept the OTA.
-      otaBoot = device.unlocked === false ? [] : RECOVERY_IMAGES.filter((p) => payload.partitions.has(p) && !fromImages.has(p));
+      otaBoot = dev.unlocked === false ? [] : RECOVERY_IMAGES.filter((p) => payload.partitions.has(p) && !fromImages.has(p));
       lines.push(...otaBoot.map((p) => `fastboot flash ${p} <${p} from ${otaPkg.file.name}>`));
       lines.push("reboot to recovery", `adb sideload ${otaPkg.file.name}`);
     }
@@ -366,27 +375,32 @@ export function initGuided(deps: GuidedDeps) {
       const at = otaPkg ? lines.indexOf("reboot to recovery") : lines.length;
       lines.splice(at < 0 ? lines.length : at, 0, "fastboot erase userdata", "fastboot erase metadata");
     }
+    if (needsUnlock) lines.unshift("fastboot flashing unlock  (erases all data; confirm on the phone)");
     if (lock) lines.push("reboot to system, verify the new build and OEM unlocking", "fastboot flashing lock");
     const ok = await deps.confirmRisk(
       {
-        risk: wipe || lock ? "critical" : "data-loss",
+        risk: wipe || lock || needsUnlock ? "critical" : "data-loss",
         reason:
           "These steps will run in order. Keep the phone plugged in and do not touch it unless asked. " +
           "Bootloader and firmware images are never flashed by the guided mode. " +
-          (wipe
-            ? "ALL DATA ON THE PHONE WILL BE ERASED: apps, accounts, photos, files."
+          (needsUnlock
+            ? "The bootloader is locked, so it is UNLOCKED first. ALL DATA ON THE PHONE WILL BE ERASED: apps, accounts, photos, files. "
+            : "") +
+          (wipe || needsUnlock
+            ? needsUnlock ? "" : "ALL DATA ON THE PHONE WILL BE ERASED: apps, accounts, photos, files."
             : "Your data is kept. If the phone does not start after moving from a different OS, run this again with “Erase all data” ticked.") +
           (lock
             ? " At the end the bootloader is LOCKED, which also erases all data once more. It only happens after the new system has booted and OEM unlocking is confirmed to be on."
             : ""),
-        confirmText: wipe ? "erase" : lock ? "lock" : undefined,
+        confirmText: lock ? "lock" : needsUnlock ? "unlock" : wipe ? "erase" : undefined,
       },
       lines.join("\n"),
-      lock ? "Install and lock the bootloader?" : wipe ? "Install and erase all data?" : "Install now (keep data)?",
+      lock ? "Install and lock the bootloader?" : needsUnlock ? "Unlock the bootloader and install?" : wipe ? "Install and erase all data?" : "Install now (keep data)?",
     );
     if (!ok) throw new Stop("Cancelled by you.");
     step(4, "done");
 
+    if (needsUnlock) await runUnlock();
     if (avbKey) await runKey(avbKey);
     if (imgPkg && plan) await runImages(imgPkg, plan);
     if (otaPkg && otaBoot.length) await runOtaBootImages(otaPkg, otaBoot);
@@ -644,9 +658,63 @@ export function initGuided(deps: GuidedDeps) {
     step(i + 1, "done", "Locked. Keep OEM unlocking on in Developer options.");
   }
 
+  /** OEM unlocking must be allowed, or `fastboot flashing unlock` is refused. */
+  async function unlockChecks(d: DeviceInfo): Promise<Check[]> {
+    let allowed: boolean | null = null;
+    if (d.via === "adb" && !d.sideloadOnly) {
+      const v = await deps.adbProp("sys.oem_unlock_allowed");
+      allowed = v === null ? null : v === "1";
+    } else if (d.via === "fastboot") {
+      const out = await deps.fastbootRaw("flashing get_unlock_ability");
+      const m = out?.match(/get_unlock_ability:\s*(\d)/);
+      allowed = m ? m[1] === "1" : null;
+    }
+    if (allowed === false) {
+      return [{ level: "block", text: "The bootloader is locked and OEM unlocking is off. Turn on Developer options → OEM unlocking, then run this again; the guided install then unlocks it for you." }];
+    }
+    if (allowed === null) {
+      return [{ level: "warn", text: "The bootloader will be unlocked first, but whether OEM unlocking is on could not be read. If unlocking is refused, turn it on in Developer options." }];
+    }
+    return [{ level: "ok", text: "The bootloader is locked and OEM unlocking is on: it will be unlocked first (this erases the phone)." }];
+  }
+
+  /** `fastboot flashing unlock`, confirmed by the user on the phone, then wait until it reports unlocked. */
+  async function runUnlock() {
+    const i = steps.length;
+    steps.push({ label: "Unlock the bootloader", state: "pending" });
+    draw();
+    step(i, "active");
+    if (!deps.fastbootConnected()) {
+      if (deps.adbConnected()) await mustRun({ kind: "adb-reboot", target: "bootloader" });
+      await waitForDevice("fastboot", "Waiting for the phone in fastboot mode. If nothing happens, press Connect fastboot.");
+    }
+    if ((await deps.getvar("unlocked")) === "yes") {
+      step(i, "skipped", "Already unlocked");
+      return;
+    }
+    const ability = await deps.fastbootRaw("flashing get_unlock_ability");
+    if (ability && /get_unlock_ability:\s*0/.test(ability)) {
+      throw new Stop("OEM unlocking is off. Turn it on in Developer options, then run this again. Nothing was changed.");
+    }
+    await mustRun({ kind: "raw", command: "flashing unlock" });
+    step(i, "active", "On the phone: use the volume keys to choose “Unlock the bootloader”, then press Power");
+    // The phone wipes itself after the confirmation and may drop off USB for a moment.
+    for (let n = 0; n < 120; n++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      if (!deps.fastbootConnected()) {
+        await waitForDevice("fastboot", "Waiting for the phone to come back in fastboot mode after unlocking. If nothing happens, press Connect fastboot.");
+      }
+      if ((await deps.getvar("unlocked")) === "yes") {
+        step(i, "done", "Unlocked; the phone was erased");
+        return;
+      }
+    }
+    throw new Stop("The bootloader did not report unlocked within 4 minutes (was the prompt on the phone declined?). Nothing else was done.");
+  }
+
   async function frpChecks(d: DeviceInfo): Promise<Check[]> {
-    const howTo =
-      "In the current Android: Settings → Passwords & accounts → remove every Google account, and Security → Screen lock → None. Then run this again.";
+    const removeAccounts = "In the current Android, remove them (Settings → Passwords & accounts), then run this again.";
+    const removeLock = "In the current Android, set Security → Screen lock → None, then run this again.";
     if (d.via !== "adb" || d.sideloadOnly) {
       return [{
         level: "warn",
@@ -657,10 +725,10 @@ export function initGuided(deps: GuidedDeps) {
     const locked = parseScreenLock((await deps.adbShell("dumpsys lock_settings")) ?? "");
     const c: Check[] = [];
     if (accounts === null) c.push({ level: "warn", text: "Could not read the phone's accounts. Make sure no Google account is signed in before erasing data." });
-    else if (accounts > 0) c.push({ level: "block", text: `${accounts} Google account(s) are signed in. Erasing data now arms Factory Reset Protection and the new OS will not be able to set a PIN or password. ${howTo}` });
+    else if (accounts > 0) c.push({ level: "block", text: `${accounts} Google account(s) are signed in. Erasing data now arms Factory Reset Protection and the new OS will not be able to set a PIN or password. ${removeAccounts}` });
     else c.push({ level: "ok", text: "No Google account is signed in." });
     if (locked === null) c.push({ level: "warn", text: "Could not read whether a screen lock is set. Turn it off before erasing data." });
-    else if (locked) c.push({ level: "block", text: `A screen lock (PIN, pattern or password) is set. ${howTo}` });
+    else if (locked) c.push({ level: "block", text: `A screen lock (PIN, pattern or password) is set; erasing data with it set arms Factory Reset Protection too. ${removeLock}` });
     else c.push({ level: "ok", text: "No screen lock is set." });
     return c;
   }
