@@ -432,10 +432,15 @@ export function initGuided(deps: GuidedDeps) {
       if (!deps.fastbootConnected()) await waitForDevice("fastboot", "Waiting for the bootloader. If nothing happens, press Connect fastboot.");
     }
     if ((await deps.getvar("unlocked")) !== "yes") throw new Stop("The bootloader is locked. The AVB key can only be set while unlocked.");
-    if (!(await deps.getvar("partition-size:avb_custom_key"))) {
-      throw new Stop("This device has no avb_custom_key partition, so it does not support custom AVB keys. Nothing was written.");
+    // avb_custom_key is not a regular GPT partition: Pixel bootloaders handle it internally and
+    // do not report it through `getvar partition-size`, so it cannot be probed in advance.
+    // The erase is the probe: a bootloader without custom-key support rejects it, and nothing
+    // has been written at that point.
+    if (!(await deps.execute({ kind: "erase", partition: "avb_custom_key", slot: "current", preconfirmed: true }))) {
+      throw new Stop(
+        "The bootloader rejected erasing avb_custom_key, so this device most likely does not support custom AVB keys. Nothing was written.",
+      );
     }
-    await mustRun({ kind: "erase", partition: "avb_custom_key", slot: "current", preconfirmed: true });
     const file = new File([new Uint8Array(key.bytes)], "avb_pkmd.bin");
     await mustRun({ kind: "flash", partition: "avb_custom_key", slot: "current", fileHint: key.name, preconfirmed: true }, file);
     step(i, "done");
