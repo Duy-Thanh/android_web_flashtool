@@ -115,25 +115,29 @@ export function evaluate(
     checks.push({ level: "ok", text: `Battery at ${device.battery}%.` });
   }
 
-  // 5. Relocking. The bootloader compares vbmeta rollback indexes with the highest value it
-  // stored while locked. That stored value cannot be read, so the device's stock security
-  // patch is used as the estimate. Installing is fine while unlocked either way.
-  if (device.securityPatch) {
-    if (pkg.rollbackDate) {
-      if (pkg.rollbackDate < device.securityPatch) {
-        checks.push({
-          level: "warn",
-          text: `The package's AVB rollback index corresponds to ${pkg.rollbackDate}, older than the device's patch level (${device.securityPatch}). It will install and run unlocked, but relocking the bootloader would likely leave it unbootable. Wait for a build whose index is at least ${device.securityPatch} before relocking.`,
-        });
-      } else {
-        checks.push({ level: "ok", text: `AVB rollback index (${pkg.rollbackDate}) is not older than the device's patch level; relocking is not blocked by rollback protection.` });
-      }
-    } else if (pkg.securityPatch && pkg.securityPatch < device.securityPatch) {
+  // 5. AVB rollback protection. The bootloader refuses an image whose vbmeta rollback index
+  // is lower than the value it stored, but only while LOCKED: unlocked it neither checks nor
+  // updates them, and every lock-state change (unlock or relock) resets the stored values to
+  // zero (AVB spec). So only a phone that is locked now and stays locked can be refused.
+  // The stored value cannot be read; the phone's security patch is the estimate.
+  if (device.unlocked === false && device.securityPatch) {
+    const idx = pkg.rollbackDate;
+    if (idx && idx < device.securityPatch) {
+      checks.push({
+        level: "block",
+        text: `The phone's bootloader is locked and the package's AVB rollback index (${idx}) is older than the phone's patch level (${device.securityPatch}); a locked bootloader would refuse to boot it.`,
+      });
+    } else if (!idx && pkg.securityPatch && pkg.securityPatch < device.securityPatch) {
       checks.push({
         level: "warn",
-        text: `Could not read the package's AVB rollback index. Its security patch (${pkg.securityPatch}) is older than the device's (${device.securityPatch}); if the index follows the patch, relocking would fail. Check before relocking.`,
+        text: `The phone's bootloader is locked, the package's rollback index could not be read, and its security patch (${pkg.securityPatch}) is older than the phone's (${device.securityPatch}). A locked bootloader may refuse it.`,
       });
     }
+  } else if (device.unlocked !== false && pkg.rollbackDate) {
+    checks.push({
+      level: "ok",
+      text: `AVB rollback index ${pkg.rollbackDate}. The bootloader is unlocked, so it is not checked now, and relocking later resets the stored indexes.`,
+    });
   }
   return checks;
 }

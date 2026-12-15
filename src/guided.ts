@@ -345,14 +345,14 @@ export function initGuided(deps: GuidedDeps) {
     if (device.unlocked === false && lock && !needsUnlock) {
       all.push({ level: "block", text: "The bootloader is already locked; untick “Lock the bootloader afterwards”." });
     } else {
-      if (lock) all.push(...lockPreconditions(dev));
+      if (lock) all.push(...lockPreconditions());
       // Erasing data, locking and unlocking all wipe the phone. With a Google account or
       // screen lock still set up that arms Factory Reset Protection, and the new OS then
       // cannot set a screen lock.
       if (wipe || lock || needsUnlock) all.push(...(await frpChecks(device)));
     }
     if (needsUnlock) all.push(...(await unlockChecks(device)));
-    function lockPreconditions(d: DeviceInfo): Check[] {
+    function lockPreconditions(): Check[] {
       const c: Check[] = [];
       if (!otaPkg) c.push({ level: "block", text: "Locking is only offered together with a full OTA install, so the whole system is signed by one key." });
       if (!avbKey) c.push({ level: "block", text: "Locking needs the custom AVB key (avb_pkmd.bin) installed in this run; drop it with the package." });
@@ -360,16 +360,10 @@ export function initGuided(deps: GuidedDeps) {
       if (avbKey && (!signer || !sameBytes(signer, avbKey.bytes))) {
         c.push({ level: "block", text: "Locking needs proof that the OTA is signed with the AVB key being installed, and it could not be confirmed." });
       }
-      const rb = otaPkg ? packageFacts(otaPkg.info).rollbackDate : null;
-      if (!rb) {
-        c.push({ level: "block", text: "Could not read the OTA's AVB rollback index, so it is unknown whether a locked bootloader would accept it." });
-      } else if (!d.securityPatch) {
-        c.push({ level: "block", text: "Could not read the phone's current security patch (connect over ADB while it runs Android), so rollback protection cannot be checked for locking." });
-      } else if (rb < d.securityPatch) {
-        c.push({ level: "block", text: `The OTA's rollback index (${rb}) is older than the phone's patch level (${d.securityPatch}); a locked bootloader would refuse to boot it.` });
-      } else {
-        c.push({ level: "ok", text: `Rollback index ${rb} is not older than the phone's patch level ${d.securityPatch}; locking is allowed by rollback protection.` });
-      }
+      // No rollback-index requirement here: relocking resets the bootloader's stored rollback
+      // indexes (AVB spec: every lock-state change zeroes them), so the new build is what sets
+      // them from then on. Booting the exact build before locking (checked later) covers the rest.
+      c.push({ level: "ok", text: "Relocking resets the bootloader's stored rollback indexes, so an older patch level than the previous OS does not prevent locking." });
       return c;
     }
     const unique = dedupe(all);
