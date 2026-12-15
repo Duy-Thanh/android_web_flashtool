@@ -199,12 +199,40 @@ export function initGuided(deps: GuidedDeps) {
       const i = steps.findIndex((s) => s.state === "active");
       if (i >= 0) step(i, "failed", msg);
       deps.log("err", `Guided install stopped: ${msg}`);
-      actionEl.replaceChildren();
+      showRetry(files);
     } finally {
       running = false;
       panel.dataset.running = "false";
       deps.progress(null);
     }
+  }
+
+  /**
+   * After a stop: retry with the same files (checks run again from the start, so fixing the
+   * cause on the phone or changing the options above is enough), or pick other files.
+   */
+  function showRetry(files: File[]) {
+    actionEl.replaceChildren();
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = "Fix the cause shown above (on the phone or in the options), then try again. Nothing is reused from the stopped run except the files.";
+    const retry = document.createElement("button");
+    retry.className = "primary";
+    retry.textContent = "Try again";
+    retry.onclick = () => {
+      actionEl.replaceChildren();
+      void start(files);
+    };
+    const other = document.createElement("button");
+    other.textContent = "Choose other files";
+    other.onclick = () => {
+      actionEl.replaceChildren();
+      steps = [];
+      draw();
+      checksEl.replaceChildren();
+      picker.click();
+    };
+    actionEl.append(p, retry, other);
   }
 
   async function run(files: File[]) {
