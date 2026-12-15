@@ -39,7 +39,16 @@ export class AdbClient {
    * without showing the browser's chooser. With `pairedOnly`, never show the chooser
    * (usable without a click) and return false when no such device is plugged in.
    */
-  async connect(onDisconnect: () => void, pairedOnly = false): Promise<boolean> {
+  private connecting: Promise<boolean> | null = null;
+
+  /** One attempt at a time: a background poll and a button press must not claim the USB interface together. */
+  connect(onDisconnect: () => void, pairedOnly = false): Promise<boolean> {
+    if (this.connecting) return pairedOnly ? Promise.resolve(false) : this.connecting;
+    this.connecting = this.connectOnce(onDisconnect, pairedOnly).finally(() => (this.connecting = null));
+    return this.connecting;
+  }
+
+  private async connectOnce(onDisconnect: () => void, pairedOnly: boolean): Promise<boolean> {
     const manager = AdbDaemonWebUsbDeviceManager.BROWSER;
     if (!manager) throw new Error("This browser has no WebUSB.");
     const paired = await manager.getDevices();
@@ -63,11 +72,30 @@ export class AdbClient {
     }
 
     // The phone shows "Allow USB debugging?" here the first time; authenticate waits for it.
-    const transport = await AdbDaemonTransport.authenticate({
-      serial: device.serial,
-      connection,
-      credentialStore,
-    });
+    // A background attempt gives up quickly: a recovery menu whose adbd waits for an
+    // authorization it can never show would otherwise hold the interface until the phone
+    // re-enumerates, and the sideload screen would not be picked up. A button press waits
+    // long enough for the user to tap Allow.
+    const limitMs = pairedOnly ? 6000 : 60000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let transport: AdbDaemonTransport;
+    try {
+      transport = await Promise.race([
+        AdbDaemonTransport.authenticate({ serial: device.serial, connection, credentialStore }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("The device did not answer the ADB handshake (not authorized, or not ready yet).")), limitMs);
+        }),
+      ]);
+    } catch (e) {
+      try {
+        await device.raw.close(); // release the interface so the next attempt can claim it
+      } catch {
+        /* already gone */
+      }
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
     this.adb = new Adb(transport);
     this.usbDevice = device;
     this.adb.disconnected.then(() => {

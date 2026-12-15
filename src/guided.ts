@@ -162,7 +162,7 @@ export function initGuided(deps: GuidedDeps) {
       actionEl.append(cancel);
 
       void (async () => {
-        for (let i = 0; i < 120 && !settled; i++) {
+        while (!settled) {
           if (await poll()) return finish();
           await new Promise((r) => setTimeout(r, 1500));
         }
@@ -779,16 +779,24 @@ export function initGuided(deps: GuidedDeps) {
     step(base, "active");
     const inSideload = deps.adbConnected() && (await deps.deviceInfo())?.sideloadOnly;
     if (!inSideload) {
+      step(base, "active", "On the phone: Apply update → Apply from ADB");
       if (deps.fastbootConnected()) {
         await mustRun({ kind: "reboot", target: "recovery" });
-        step(base, "active", "On the phone: Apply update → Apply from ADB");
       } else if (deps.adbConnected()) {
         await mustRun({ kind: "adb-reboot", target: "sideload" });
       }
+    }
+    // Wait for the sideload screen itself. A recovery main menu (or Android) can also answer
+    // over ADB; if that is what got connected, wait for it to drop: tapping "Apply from ADB"
+    // restarts adbd in sideload mode and the phone re-enumerates.
+    for (;;) {
       await waitForDevice(
         "adb",
-        "When the phone shows the sideload screen (in recovery: Apply update → Apply from ADB), press Connect ADB if it is not picked up automatically.",
+        "On the phone: Apply update → Apply from ADB. The sideload screen is picked up automatically; press Connect ADB only if it is not.",
       );
+      if ((await deps.deviceInfo())?.sideloadOnly) break;
+      step(base, "active", "Connected, but not to the sideload screen. On the phone: Apply update → Apply from ADB");
+      await action([], "Waiting for the phone to switch to the sideload screen (Apply update → Apply from ADB).", async () => !deps.adbConnected());
     }
     const now = await deps.deviceInfo();
     const expected = packageFacts(pkg.info).codenames;
