@@ -307,16 +307,24 @@ export function initGuided(deps: GuidedDeps) {
         all.push({ level: "ok", text: `${avbKey.name} matches the key the package is signed with.` });
       }
     }
-    if (lock) all.push(...lockPreconditions(device));
-    // A wipe (or a lock, which wipes too) with a Google account or screen lock still set up
-    // arms Factory Reset Protection, and the new OS then cannot set a screen lock.
-    if (wipe || lock) all.push(...(await frpChecks(device)));
-    if (wipe && device.unlocked === false) {
-      all.push({ level: "block", text: "Erasing data needs an unlocked bootloader. Untick “Erase all data”, or reset from the phone's recovery menu." });
+    if (device.unlocked === false && (wipe || lock || avbKey)) {
+      // One clear reason instead of a pile of follow-on failures: while the bootloader is
+      // locked nothing can be erased or flashed over fastboot, and there is nothing to lock.
+      const asked = [wipe && "erase data", avbKey && "set an AVB key", lock && "lock the bootloader (it already is)"].filter(Boolean).join(", ");
+      all.push({
+        level: "block",
+        text:
+          `The bootloader is locked, so the guided install cannot ${asked}. With a locked bootloader it can only install an OTA that the phone's current recovery accepts (an update of the same OS). ` +
+          "To install a different OS, unlock first: remove Google accounts and the screen lock, turn on Developer options → OEM unlocking, reboot to fastboot, and run `fastboot flashing unlock` in the console (it erases the phone and asks for confirmation on it). Then run this again.",
+      });
+    } else {
+      if (lock) all.push(...lockPreconditions(device));
+      // A wipe (or a lock, which wipes too) with a Google account or screen lock still set up
+      // arms Factory Reset Protection, and the new OS then cannot set a screen lock.
+      if (wipe || lock) all.push(...(await frpChecks(device)));
     }
     function lockPreconditions(d: DeviceInfo): Check[] {
       const c: Check[] = [];
-      if (d.unlocked === false) c.push({ level: "block", text: "The bootloader is already locked." });
       if (!otaPkg) c.push({ level: "block", text: "Locking is only offered together with a full OTA install, so the whole system is signed by one key." });
       if (!avbKey) c.push({ level: "block", text: "Locking needs the custom AVB key (avb_pkmd.bin) installed in this run; drop it with the package." });
       const signer = otaPkg?.info.vbmeta.find((v) => v.partition === "vbmeta" && v.publicKey)?.publicKey;
@@ -645,8 +653,8 @@ export function initGuided(deps: GuidedDeps) {
   }
 
   async function frpChecks(d: DeviceInfo): Promise<Check[]> {
-    const howTo =
-      "In the current Android: Settings → Passwords & accounts → remove every Google account, and Security → Screen lock → None. Then run this again.";
+    const removeAccounts = "In the current Android, remove them (Settings → Passwords & accounts), then run this again.";
+    const removeLock = "In the current Android, set Security → Screen lock → None, then run this again.";
     if (d.via !== "adb" || d.sideloadOnly) {
       return [{
         level: "warn",
@@ -657,10 +665,10 @@ export function initGuided(deps: GuidedDeps) {
     const locked = parseScreenLock((await deps.adbShell("dumpsys lock_settings")) ?? "");
     const c: Check[] = [];
     if (accounts === null) c.push({ level: "warn", text: "Could not read the phone's accounts. Make sure no Google account is signed in before erasing data." });
-    else if (accounts > 0) c.push({ level: "block", text: `${accounts} Google account(s) are signed in. Erasing data now arms Factory Reset Protection and the new OS will not be able to set a PIN or password. ${howTo}` });
+    else if (accounts > 0) c.push({ level: "block", text: `${accounts} Google account(s) are signed in. Erasing data now arms Factory Reset Protection and the new OS will not be able to set a PIN or password. ${removeAccounts}` });
     else c.push({ level: "ok", text: "No Google account is signed in." });
     if (locked === null) c.push({ level: "warn", text: "Could not read whether a screen lock is set. Turn it off before erasing data." });
-    else if (locked) c.push({ level: "block", text: `A screen lock (PIN, pattern or password) is set. ${howTo}` });
+    else if (locked) c.push({ level: "block", text: `A screen lock (PIN, pattern or password) is set; erasing data with it set arms Factory Reset Protection too. ${removeLock}` });
     else c.push({ level: "ok", text: "No screen lock is set." });
     return c;
   }
