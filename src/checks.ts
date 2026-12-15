@@ -84,19 +84,21 @@ export function evaluate(
 
   // 2. Anti-rollback.
   if (opts.includesFirmware && device.codename) {
+    // The check that decides whether firmware in the package can brick the phone.
     const v = checkArb(device.codename, device.firmwareDate, pkg.firmwareDate);
-    if (v.status === "blocked") checks.push({ level: "block", text: v.detail });
-    else if (v.status === "unknown") checks.push({ level: "block", text: `${v.detail} Refusing to guess.` });
-    else checks.push({ level: "ok", text: v.detail });
+    const dates = `device firmware ${device.firmwareDate ?? "unknown"}, package firmware ${pkg.firmwareDate ?? "unknown"}`;
+    if (v.status === "blocked") checks.push({ level: "block", text: `Bootloader anti-rollback: ${v.detail}` });
+    else if (v.status === "unknown") checks.push({ level: "block", text: `Bootloader anti-rollback: ${v.detail} Refusing to guess.` });
+    else checks.push({ level: "ok", text: `Bootloader anti-rollback (${dates}): ${v.detail}` });
   }
   if (device.anti !== null && pkg.anti !== null) {
     if (device.anti > pkg.anti) {
       checks.push({
         level: "block",
-        text: `Device anti-rollback level is ${device.anti}, the package is built for ${pkg.anti}. Flashing it would brick the device.`,
+        text: `Bootloader anti-rollback: device level is ${device.anti}, the package is built for ${pkg.anti}. Flashing it would brick the device.`,
       });
     } else {
-      checks.push({ level: "ok", text: `Anti-rollback level ${device.anti} ≤ package ${pkg.anti}.` });
+      checks.push({ level: "ok", text: `Bootloader anti-rollback: level ${device.anti} ≤ package ${pkg.anti}.` });
     }
   }
 
@@ -115,28 +117,17 @@ export function evaluate(
     checks.push({ level: "ok", text: `Battery at ${device.battery}%.` });
   }
 
-  // 5. AVB rollback protection. The bootloader refuses an image whose vbmeta rollback index
-  // is lower than the value it stored, but only while LOCKED: unlocked it neither checks nor
-  // updates them, and every lock-state change (unlock or relock) resets the stored values to
-  // zero (AVB spec). So only a phone that is locked now and stays locked can be refused.
-  // The stored value cannot be read; the phone's security patch is the estimate.
-  if (device.unlocked === false && device.securityPatch) {
-    const idx = pkg.rollbackDate;
-    if (idx && idx < device.securityPatch) {
-      checks.push({
-        level: "block",
-        text: `The phone's bootloader is locked and the package's AVB rollback index (${idx}) is older than the phone's patch level (${device.securityPatch}); a locked bootloader would refuse to boot it.`,
-      });
-    } else if (!idx && pkg.securityPatch && pkg.securityPatch < device.securityPatch) {
-      checks.push({
-        level: "warn",
-        text: `The phone's bootloader is locked, the package's rollback index could not be read, and its security patch (${pkg.securityPatch}) is older than the phone's (${device.securityPatch}). A locked bootloader may refuse it.`,
-      });
-    }
-  } else if (device.unlocked !== false && pkg.rollbackDate) {
+  // 5. AVB rollback index. Not a safety gate: it is not the bootloader's anti-rollback
+  // (that is check 2), it is only enforced while LOCKED, and every lock-state change resets
+  // the stored values (AVB spec). A locked phone given an older index just refuses that slot
+  // and falls back to the other one; unlocking first avoids it. Reported for information.
+  if (pkg.rollbackDate) {
+    const older = device.unlocked === false && device.securityPatch && pkg.rollbackDate < device.securityPatch;
     checks.push({
-      level: "ok",
-      text: `AVB rollback index ${pkg.rollbackDate}. The bootloader is unlocked, so it is not checked now, and relocking later resets the stored indexes.`,
+      level: older ? "warn" : "ok",
+      text: older
+        ? `AVB rollback index ${pkg.rollbackDate} is older than the phone's patch level (${device.securityPatch}) while its bootloader is locked: a locked bootloader would not boot it. Unlocking first resets the stored indexes (the guided install does this; it erases data).`
+        : `AVB rollback index ${pkg.rollbackDate} (informational: only enforced while locked, and reset by unlocking or relocking).`,
     });
   }
   return checks;

@@ -308,7 +308,11 @@ export function initGuided(deps: GuidedDeps) {
     step(3, "active");
     // Locked bootloader but the run needs fastboot writes (erase data, AVB key, images):
     // unlock it as the first step. Unlocking itself erases all data.
-    const needsUnlock = device.unlocked === false && (wipe || !!avbKey || !!imgPkg);
+    // A locked phone would also refuse an OTA whose AVB rollback index is below what it stored;
+    // unlocking resets the stored indexes, so treat that as needing the unlock step too.
+    const otaRollback = otaPkg ? packageFacts(otaPkg.info).rollbackDate : null;
+    const rollbackOlder = !!(otaRollback && device.securityPatch && otaRollback < device.securityPatch);
+    const needsUnlock = device.unlocked === false && (wipe || !!avbKey || !!imgPkg || rollbackOlder);
     // Checks below judge the phone as it will be after that unlock.
     const dev: DeviceInfo = needsUnlock ? { ...device, unlocked: true } : device;
     const all: Check[] = [];
