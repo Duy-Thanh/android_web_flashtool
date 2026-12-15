@@ -84,19 +84,21 @@ export function evaluate(
 
   // 2. Anti-rollback.
   if (opts.includesFirmware && device.codename) {
+    // The check that decides whether firmware in the package can brick the phone.
     const v = checkArb(device.codename, device.firmwareDate, pkg.firmwareDate);
-    if (v.status === "blocked") checks.push({ level: "block", text: v.detail });
-    else if (v.status === "unknown") checks.push({ level: "block", text: `${v.detail} Refusing to guess.` });
-    else checks.push({ level: "ok", text: v.detail });
+    const dates = `device firmware ${device.firmwareDate ?? "unknown"}, package firmware ${pkg.firmwareDate ?? "unknown"}`;
+    if (v.status === "blocked") checks.push({ level: "block", text: `Bootloader anti-rollback: ${v.detail}` });
+    else if (v.status === "unknown") checks.push({ level: "block", text: `Bootloader anti-rollback: ${v.detail} Refusing to guess.` });
+    else checks.push({ level: "ok", text: `Bootloader anti-rollback (${dates}): ${v.detail}` });
   }
   if (device.anti !== null && pkg.anti !== null) {
     if (device.anti > pkg.anti) {
       checks.push({
         level: "block",
-        text: `Device anti-rollback level is ${device.anti}, the package is built for ${pkg.anti}. Flashing it would brick the device.`,
+        text: `Bootloader anti-rollback: device level is ${device.anti}, the package is built for ${pkg.anti}. Flashing it would brick the device.`,
       });
     } else {
-      checks.push({ level: "ok", text: `Anti-rollback level ${device.anti} ≤ package ${pkg.anti}.` });
+      checks.push({ level: "ok", text: `Bootloader anti-rollback: level ${device.anti} ≤ package ${pkg.anti}.` });
     }
   }
 
@@ -115,25 +117,18 @@ export function evaluate(
     checks.push({ level: "ok", text: `Battery at ${device.battery}%.` });
   }
 
-  // 5. Relocking. The bootloader compares vbmeta rollback indexes with the highest value it
-  // stored while locked. That stored value cannot be read, so the device's stock security
-  // patch is used as the estimate. Installing is fine while unlocked either way.
-  if (device.securityPatch) {
-    if (pkg.rollbackDate) {
-      if (pkg.rollbackDate < device.securityPatch) {
-        checks.push({
-          level: "warn",
-          text: `The package's AVB rollback index corresponds to ${pkg.rollbackDate}, older than the device's patch level (${device.securityPatch}). It will install and run unlocked, but relocking the bootloader would likely leave it unbootable. Wait for a build whose index is at least ${device.securityPatch} before relocking.`,
-        });
-      } else {
-        checks.push({ level: "ok", text: `AVB rollback index (${pkg.rollbackDate}) is not older than the device's patch level; relocking is not blocked by rollback protection.` });
-      }
-    } else if (pkg.securityPatch && pkg.securityPatch < device.securityPatch) {
-      checks.push({
-        level: "warn",
-        text: `Could not read the package's AVB rollback index. Its security patch (${pkg.securityPatch}) is older than the device's (${device.securityPatch}); if the index follows the patch, relocking would fail. Check before relocking.`,
-      });
-    }
+  // 5. AVB rollback index. Not a safety gate: it is not the bootloader's anti-rollback
+  // (that is check 2), it is only enforced while LOCKED, and every lock-state change resets
+  // the stored values (AVB spec). A locked phone given an older index just refuses that slot
+  // and falls back to the other one; unlocking first avoids it. Reported for information.
+  if (pkg.rollbackDate) {
+    const older = device.unlocked === false && device.securityPatch && pkg.rollbackDate < device.securityPatch;
+    checks.push({
+      level: older ? "warn" : "ok",
+      text: older
+        ? `AVB rollback index ${pkg.rollbackDate} is older than the phone's patch level (${device.securityPatch}) while its bootloader is locked: a locked bootloader would not boot it. Unlocking first resets the stored indexes (the guided install does this; it erases data).`
+        : `AVB rollback index ${pkg.rollbackDate} (informational: only enforced while locked, and reset by unlocking or relocking).`,
+    });
   }
   return checks;
 }
