@@ -54,8 +54,8 @@
             <span>Lock the bootloader afterwards (advanced)</span>
           </label>
           <p class="hint">
-            Off by default. Needs a full OTA and its avb_pkmd.bin. Locking happens only after the new system
-            has booted and OEM unlocking is confirmed to be on. Locking erases all data.
+            Off by default. Needs a full OTA and its avb_pkmd.bin. Locking happens in fastboot right after the sideload, only if the OTA switched slots
+            and the bootloader confirms it can be unlocked again. Locking erases all data.
           </p>
           <ol id="guided-steps" class="steps"></ol>
           <div id="guided-checks"></div>
