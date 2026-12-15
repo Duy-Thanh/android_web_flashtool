@@ -49,6 +49,15 @@
             when you want a clean phone, or when moving from a different OS (for example stock Android to
             LineageOS), which usually will not boot over the old data.
           </p>
+          <label class="check">
+            <input id="g-lock" type="checkbox" />
+            <span>Lock the bootloader afterwards (advanced)</span>
+          </label>
+          <p class="hint">
+            Off by default. Needs a full OTA and its avb_pkmd.bin. Locking happens only after the new system
+            has booted, OEM unlocking is on, and the OTA's rollback index is not older than the phone's
+            current patch. Locking erases all data.
+          </p>
           <ol id="guided-steps" class="steps"></ol>
           <div id="guided-checks"></div>
           <div id="guided-action" class="guided-action"></div>

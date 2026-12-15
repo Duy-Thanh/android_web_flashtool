@@ -31,6 +31,8 @@ export interface GuidedDeps {
   fastbootConnected(): boolean;
   adbConnected(): boolean;
   getvar(name: string): Promise<string | null>;
+  /** `getprop` over ADB; null when unavailable (no ADB, or no shell). */
+  adbProp(name: string): Promise<string | null>;
 }
 
 type StepState = "pending" | "active" | "done" | "failed" | "skipped";
@@ -60,6 +62,7 @@ export function initGuided(deps: GuidedDeps) {
   const checksEl = $("guided-checks");
   const picker = $<HTMLInputElement>("g-files");
   const wipeBox = $<HTMLInputElement>("g-wipe");
+  const lockBox = $<HTMLInputElement>("g-lock");
   let running = false;
   let steps: Step[] = [];
 
@@ -202,6 +205,7 @@ export function initGuided(deps: GuidedDeps) {
   async function run(files: File[]) {
     // Read once at the start: changing the box mid-run must not change what happens.
     const wipe = wipeBox.checked;
+    const lock = lockBox.checked;
     setSteps(["Read the files", "Verify checksums", "Find the phone", "Safety checks", "Confirm the plan"]);
 
     // 1. Read
@@ -300,8 +304,30 @@ export function initGuided(deps: GuidedDeps) {
         all.push({ level: "ok", text: `${avbKey.name} matches the key the package is signed with.` });
       }
     }
+    if (lock) all.push(...lockPreconditions(device));
     if (wipe && device.unlocked === false) {
       all.push({ level: "block", text: "Erasing data needs an unlocked bootloader. Untick “Erase all data”, or reset from the phone's recovery menu." });
+    }
+    function lockPreconditions(d: DeviceInfo): Check[] {
+      const c: Check[] = [];
+      if (d.unlocked === false) c.push({ level: "block", text: "The bootloader is already locked." });
+      if (!otaPkg) c.push({ level: "block", text: "Locking is only offered together with a full OTA install, so the whole system is signed by one key." });
+      if (!avbKey) c.push({ level: "block", text: "Locking needs the custom AVB key (avb_pkmd.bin) installed in this run; drop it with the package." });
+      const signer = otaPkg?.info.vbmeta.find((v) => v.partition === "vbmeta" && v.publicKey)?.publicKey;
+      if (avbKey && (!signer || !sameBytes(signer, avbKey.bytes))) {
+        c.push({ level: "block", text: "Locking needs proof that the OTA is signed with the AVB key being installed, and it could not be confirmed." });
+      }
+      const rb = otaPkg ? packageFacts(otaPkg.info).rollbackDate : null;
+      if (!rb) {
+        c.push({ level: "block", text: "Could not read the OTA's AVB rollback index, so it is unknown whether a locked bootloader would accept it." });
+      } else if (!d.securityPatch) {
+        c.push({ level: "block", text: "Could not read the phone's current security patch (connect over ADB while it runs Android), so rollback protection cannot be checked for locking." });
+      } else if (rb < d.securityPatch) {
+        c.push({ level: "block", text: `The OTA's rollback index (${rb}) is older than the phone's patch level (${d.securityPatch}); a locked bootloader would refuse to boot it.` });
+      } else {
+        c.push({ level: "ok", text: `Rollback index ${rb} is not older than the phone's patch level ${d.securityPatch}; locking is allowed by rollback protection.` });
+      }
+      return c;
     }
     const unique = dedupe(all);
     renderChecks(checksEl, unique);
@@ -334,19 +360,23 @@ export function initGuided(deps: GuidedDeps) {
       const at = otaPkg ? lines.indexOf("reboot to recovery") : lines.length;
       lines.splice(at < 0 ? lines.length : at, 0, "fastboot erase userdata", "fastboot erase metadata");
     }
+    if (lock) lines.push("reboot to system, verify the new build and OEM unlocking", "fastboot flashing lock");
     const ok = await deps.confirmRisk(
       {
-        risk: wipe ? "critical" : "data-loss",
+        risk: wipe || lock ? "critical" : "data-loss",
         reason:
           "These steps will run in order. Keep the phone plugged in and do not touch it unless asked. " +
           "Bootloader and firmware images are never flashed by the guided mode. " +
           (wipe
             ? "ALL DATA ON THE PHONE WILL BE ERASED: apps, accounts, photos, files."
-            : "Your data is kept. If the phone does not start after moving from a different OS, run this again with “Erase all data” ticked."),
-        confirmText: wipe ? "erase" : undefined,
+            : "Your data is kept. If the phone does not start after moving from a different OS, run this again with “Erase all data” ticked.") +
+          (lock
+            ? " At the end the bootloader is LOCKED, which also erases all data once more. It only happens after the new system has booted and OEM unlocking is confirmed to be on."
+            : ""),
+        confirmText: wipe ? "erase" : lock ? "lock" : undefined,
       },
       lines.join("\n"),
-      wipe ? "Install and erase all data?" : "Install now (keep data)?",
+      lock ? "Install and lock the bootloader?" : wipe ? "Install and erase all data?" : "Install now (keep data)?",
     );
     if (!ok) throw new Stop("Cancelled by you.");
     step(4, "done");
@@ -356,6 +386,13 @@ export function initGuided(deps: GuidedDeps) {
     if (otaPkg && otaBoot.length) await runOtaBootImages(otaPkg, otaBoot);
     if (wipe) await runWipe();
     if (otaPkg) await runOta(otaPkg, device);
+    if (lock && otaPkg) {
+      await runLock(otaPkg);
+      steps.push({ label: "Finished", state: "done", detail: "Bootloader locked. The phone will set itself up as new." });
+      draw();
+      deps.log("ok", "Guided install finished; bootloader locked.");
+      return;
+    }
 
     steps.push({ label: "Finished", state: "done", detail: otaPkg ? "Use the recovery menu to reboot when you are ready." : "Reboot the phone when you are ready." });
     draw();
@@ -550,6 +587,55 @@ export function initGuided(deps: GuidedDeps) {
   async function describeState(d: DeviceInfo): Promise<string> {
     if (d.via === "adb") return d.sideloadOnly ? "recovery, waiting for sideload" : "running Android, USB debugging on";
     return (await deps.getvar("is-userspace")) === "yes" ? "fastbootd" : "bootloader (fastboot)";
+  }
+
+  /**
+   * Lock the bootloader, only after proving the new system boots and can be unlocked again.
+   * The lock command itself still asks for a typed confirmation, and the phone asks too.
+   */
+  async function runLock(pkg: { file: File; info: PackageInfo }) {
+    const i = steps.length;
+    steps.push({ label: "Check that the new system boots", state: "pending" }, { label: "Lock the bootloader", state: "pending" });
+    draw();
+
+    step(i, "active");
+    deps.log("info", "Sideload done. Reboot the phone into the system (recovery: Reboot system now).");
+    // Wait for Android itself (not recovery): an ADB connection that has a shell.
+    for (;;) {
+      await waitForDevice(
+        "adb",
+        "On the phone: reboot to the system, finish setup if asked, then turn on USB debugging (Settings → About phone → Build number ×7 → Developer options) and press Connect ADB.",
+      );
+      if ((await deps.adbProp("ro.build.fingerprint")) !== null) break;
+      deps.log("info", "Connected to recovery, not the system yet. Reboot the phone into the system.");
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+
+    // 1. The running system is the build that was just installed.
+    const want = pkg.info.otaMetadata.get("post-build-incremental");
+    const wantFp = pkg.info.otaMetadata.get("post-build");
+    const inc = await deps.adbProp("ro.build.version.incremental");
+    const fp = await deps.adbProp("ro.build.fingerprint");
+    const sameBuild = (want && inc === want) || (wantFp && fp === wantFp);
+    if (!sameBuild) {
+      throw new Stop(`The phone is not running the build just installed (running ${inc ?? fp ?? "unknown"}, expected ${want ?? wantFp}). Not locking.`);
+    }
+    // 2. Booted with the bootloader unlocked (orange), i.e. nothing unexpected.
+    const vbs = await deps.adbProp("ro.boot.verifiedbootstate");
+    if (vbs !== "orange") throw new Stop(`Unexpected verified boot state "${vbs}". Not locking.`);
+    // 3. OEM unlocking stays on, so the phone can always be unlocked again if anything goes wrong.
+    const oem = await deps.adbProp("sys.oem_unlock_allowed");
+    if (oem !== "1") {
+      throw new Stop("OEM unlocking is off. Turn it on (Developer options → OEM unlocking) and run again: it is the way back if a locked phone fails to boot.");
+    }
+    step(i, "done", `Running ${inc ?? fp}; OEM unlocking is on`);
+
+    step(i + 1, "active");
+    await mustRun({ kind: "adb-reboot", target: "bootloader" });
+    await waitForDevice("fastboot", "Waiting for the phone in fastboot mode. If nothing happens, press Connect fastboot.");
+    step(i + 1, "active", "Confirm on the phone with the volume and power keys");
+    await mustRun({ kind: "raw", command: "flashing lock" });
+    step(i + 1, "done", "Locked. Keep OEM unlocking on in Developer options.");
   }
 
   async function missingPartitions(items: PlanItem[]): Promise<string[]> {
