@@ -618,6 +618,14 @@ initGuided({
   connectAdb,
   fastbootConnected: () => fb.connected,
   adbConnected: () => adb.connected,
+  adbProp: async (name) => {
+    if (!adb.connected) return null;
+    try {
+      return (await adb.getprop(name)) || null;
+    } catch {
+      return null;
+    }
+  },
   getvar: async (name) => {
     try {
       return await fb.getvar(name);

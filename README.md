@@ -29,7 +29,7 @@ Drop a package (and, ideally, its `.sha256` file) on the page. An optional `avb_
 - bootloader and firmware partitions are never flashed over fastboot (an OTA installs them through recovery, only after the anti-rollback check passes)
 - for an OTA on an unlocked device, it first flashes the kernel and recovery images (`boot`, `init_boot`, `dtbo`, `vendor_kernel_boot`, `vendor_boot`, `recovery`, whichever exist) taken out of the OTA itself, each rebuilt from `payload.bin` and checked against the OTA's SHA-256 hashes, so the recovery that installs the OTA is the one built with it; then it reboots to recovery and sideloads
 - it keeps your data by default: nothing is wiped unless you tick **Erase all data** (off by default) and type `erase` to confirm; then `userdata` and `metadata` are erased from fastboot before the sideload
-- it never erases anything else, locks or unlocks
+- it never erases anything else or unlocks; it locks the bootloader only if you tick **Lock the bootloader afterwards** (off by default), and only after: a full OTA was installed with its `avb_pkmd.bin`, the OTA is proven to be signed with that key, its rollback index is not older than the phone's patch level, the phone has booted the exact new build, and OEM unlocking is on. The lock command still needs `lock` typed and a confirmation on the phone
 - a package that does not state which device it is for is refused
 - every target partition must exist before anything is written
 - any failed check stops the run; there is no override (use the manual panels if you really mean it)
